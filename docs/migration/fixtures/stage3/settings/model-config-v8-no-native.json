@@ -1,0 +1,311 @@
+{
+  "schemaVersion": 8,
+  "providers": [
+    {
+      "id": "fixture-openai",
+      "name": "SYNTHETIC openai",
+      "adapterId": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "enabled": true,
+      "connectionStatus": "untested",
+      "lastTestedAt": "2026-01-01T00:00:00.000Z",
+      "lastSyncedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "fixture-relay",
+      "name": "SYNTHETIC openai-sub2api",
+      "adapterId": "openai-sub2api",
+      "baseUrl": "https://relay.fixture.invalid/v1",
+      "enabled": true,
+      "connectionStatus": "untested",
+      "lastTestedAt": "2026-01-01T00:00:00.000Z",
+      "lastSyncedAt": "2026-01-01T00:00:00.000Z",
+      "encryptedApiKey": "U1lOVEhFVElDX05PVF9BX1JFQUxfQ0lQSEVSVEVYVA=="
+    },
+    {
+      "id": "fixture-apimart",
+      "name": "SYNTHETIC apimart",
+      "adapterId": "apimart",
+      "baseUrl": "https://apimart.fixture.invalid/v1",
+      "enabled": true,
+      "connectionStatus": "untested",
+      "lastTestedAt": "2026-01-01T00:00:00.000Z",
+      "lastSyncedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "fixture-volc",
+      "name": "SYNTHETIC volcengine",
+      "adapterId": "volcengine",
+      "baseUrl": "https://volc.fixture.invalid/v3",
+      "enabled": true,
+      "connectionStatus": "untested",
+      "lastTestedAt": "2026-01-01T00:00:00.000Z",
+      "lastSyncedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "fixture-minimax",
+      "name": "SYNTHETIC minimax",
+      "adapterId": "minimax",
+      "baseUrl": "https://minimax.fixture.invalid/v1",
+      "enabled": true,
+      "connectionStatus": "untested",
+      "lastTestedAt": "2026-01-01T00:00:00.000Z",
+      "lastSyncedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "models": [
+    {
+      "remoteModelId": "gpt-image-2",
+      "displayName": "GPT Image 2",
+      "kind": "image",
+      "description": "OpenAI · 默认图像生成模型",
+      "badge": "推荐",
+      "supportsAutomaticImageSize": true,
+      "imageSizeMappings": [
+        {
+          "value": "1024x1024",
+          "aspectRatio": "1:1",
+          "tier": "standard"
+        },
+        {
+          "value": "1536x1024",
+          "aspectRatio": "3:2",
+          "tier": "standard"
+        },
+        {
+          "value": "1024x1536",
+          "aspectRatio": "2:3",
+          "tier": "standard"
+        },
+        {
+          "value": "2048x2048",
+          "aspectRatio": "1:1",
+          "tier": "2k"
+        },
+        {
+          "value": "2048x1152",
+          "aspectRatio": "16:9",
+          "tier": "2k"
+        },
+        {
+          "value": "3840x2160",
+          "aspectRatio": "16:9",
+          "tier": "4k"
+        },
+        {
+          "value": "2160x3840",
+          "aspectRatio": "9:16",
+          "tier": "4k"
+        }
+      ],
+      "key": "fixture-openai:gpt-image-2",
+      "providerId": "fixture-openai",
+      "source": "builtin",
+      "enabled": true,
+      "available": true
+    },
+    {
+      "remoteModelId": "gpt-image-2",
+      "displayName": "GPT Image 2",
+      "kind": "image",
+      "description": "OpenAI 中转 · 默认图像生成模型",
+      "badge": "推荐",
+      "supportsAutomaticImageSize": true,
+      "imageSizeMappings": [
+        {
+          "value": "1024x1024",
+          "aspectRatio": "1:1",
+          "tier": "standard"
+        },
+        {
+          "value": "1536x1024",
+          "aspectRatio": "3:2",
+          "tier": "standard"
+        },
+        {
+          "value": "1024x1536",
+          "aspectRatio": "2:3",
+          "tier": "standard"
+        },
+        {
+          "value": "2048x2048",
+          "aspectRatio": "1:1",
+          "tier": "2k"
+        },
+        {
+          "value": "2048x1152",
+          "aspectRatio": "16:9",
+          "tier": "2k"
+        },
+        {
+          "value": "3840x2160",
+          "aspectRatio": "16:9",
+          "tier": "4k"
+        },
+        {
+          "value": "2160x3840",
+          "aspectRatio": "9:16",
+          "tier": "4k"
+        }
+      ],
+      "key": "fixture-relay:gpt-image-2",
+      "providerId": "fixture-relay",
+      "source": "builtin",
+      "enabled": true,
+      "available": true
+    },
+    {
+      "key": "fixture-volc:doubao-seedream-5-0-260128",
+      "providerId": "fixture-volc",
+      "remoteModelId": "doubao-seedream-5-0-260128",
+      "displayName": "Doubao Seedream 5.0",
+      "kind": "image",
+      "description": "火山方舟最新图片生成模型，支持知识增强与专业场景生成",
+      "badge": "推荐",
+      "imageSizeMappings": [
+        {
+          "value": "2048x2048",
+          "aspectRatio": "1:1",
+          "tier": "2k"
+        },
+        {
+          "value": "2304x1728",
+          "aspectRatio": "4:3",
+          "tier": "2k"
+        },
+        {
+          "value": "1728x2304",
+          "aspectRatio": "3:4",
+          "tier": "2k"
+        },
+        {
+          "value": "2496x1664",
+          "aspectRatio": "3:2",
+          "tier": "2k"
+        },
+        {
+          "value": "1664x2496",
+          "aspectRatio": "2:3",
+          "tier": "2k"
+        },
+        {
+          "value": "2560x1440",
+          "aspectRatio": "16:9",
+          "tier": "2k"
+        },
+        {
+          "value": "1440x2560",
+          "aspectRatio": "9:16",
+          "tier": "2k"
+        },
+        {
+          "value": "3024x1296",
+          "aspectRatio": "21:9",
+          "tier": "2k"
+        },
+        {
+          "value": "1296x3024",
+          "aspectRatio": "9:21",
+          "tier": "2k"
+        }
+      ],
+      "source": "builtin",
+      "enabled": true,
+      "available": true
+    },
+    {
+      "key": "fixture-minimax:MiniMax-H3",
+      "providerId": "fixture-minimax",
+      "remoteModelId": "MiniMax-H3",
+      "displayName": "MiniMax H3",
+      "kind": "video",
+      "description": "全模态音视频生成模型，支持多模态上下文、原生双声道与 2K 输出",
+      "badge": "最新",
+      "source": "builtin",
+      "enabled": true,
+      "available": true
+    },
+    {
+      "key": "fixture-minimax:speech-2.8-hd",
+      "providerId": "fixture-minimax",
+      "remoteModelId": "speech-2.8-hd",
+      "displayName": "MiniMax Speech 2.8 HD",
+      "kind": "audio",
+      "description": "高拟真语音合成模型，支持声音标签与多语言输出",
+      "badge": "推荐",
+      "source": "builtin",
+      "enabled": true,
+      "available": true
+    },
+    {
+      "remoteModelId": "gpt-5.6-sol",
+      "displayName": "GPT-5.6 Sol",
+      "kind": "chat",
+      "description": "OpenAI · 复杂推理、编码与专业任务的旗舰模型",
+      "badge": "推荐",
+      "key": "fixture-openai:gpt-5.6-sol",
+      "providerId": "fixture-openai",
+      "source": "builtin",
+      "enabled": true,
+      "available": true
+    },
+    {
+      "key": "fixture-relay:synthetic-discovered-image",
+      "providerId": "fixture-relay",
+      "remoteModelId": "synthetic-discovered-image",
+      "displayName": "SYNTHETIC discovered image",
+      "kind": "image",
+      "description": "Synthetic retained discovered entry",
+      "badge": "synthetic",
+      "enabled": true,
+      "available": true,
+      "source": "discovered"
+    },
+    {
+      "key": "fixture-relay:synthetic-manual-image",
+      "providerId": "fixture-relay",
+      "remoteModelId": "synthetic-manual-image",
+      "displayName": "SYNTHETIC manual image",
+      "kind": "image",
+      "description": "Synthetic retained manual entry",
+      "enabled": true,
+      "available": true,
+      "source": "manual"
+    },
+    {
+      "key": "fixture-apimart:synthetic-unshown-audio",
+      "providerId": "fixture-apimart",
+      "remoteModelId": "synthetic-unshown-audio",
+      "displayName": "SYNTHETIC unshown audio",
+      "kind": "audio",
+      "description": "Synthetic unshown disabled entry must survive",
+      "enabled": false,
+      "available": false,
+      "source": "manual"
+    }
+  ],
+  "modelRoutes": {
+    "image": {
+      "modelKeys": [
+        "fixture-relay:gpt-image-2",
+        "fixture-relay:synthetic-discovered-image",
+        "fixture-relay:synthetic-manual-image"
+      ]
+    },
+    "video": {
+      "modelKeys": [
+        "fixture-minimax:MiniMax-H3"
+      ]
+    },
+    "audio": {
+      "modelKeys": [
+        "fixture-minimax:speech-2.8-hd"
+      ]
+    },
+    "chat": {
+      "modelKeys": [
+        "fixture-openai:gpt-5.6-sol"
+      ]
+    }
+  }
+}

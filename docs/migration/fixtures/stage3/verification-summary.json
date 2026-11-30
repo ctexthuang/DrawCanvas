@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "nativeRustExecuted": false,
+  "cargoExecuted": false,
+  "guiExecuted": false,
+  "networkOrKeychainUsed": false,
+  "node": "v22.23.2",
+  "legacyDocumentValidation": {
+    "cases": 25,
+    "allMatched": true,
+    "accepted": 18,
+    "rejected": 7,
+    "mainGraphEdgesChecked": 10,
+    "graphQueryCases": 8,
+    "knownNodeFields": 41,
+    "missingNodeFields": [],
+    "nodeTypes": 12,
+    "nestedExtraLocations": 8,
+    "legacyRecovery": {
+      "inputUnchanged": true,
+      "validAfterRecovery": true,
+      "nodes": 13,
+      "connections": 11,
+      "queuedGeneratingWorkflowAllMarkedFailed": true,
+      "shotListCount": 2
+    }
+  },
+  "legacyNormalizers": {
+    "source": "src/main/application/app-state.ts",
+    "sourceSha256": "e22c7be420ddce6d2df488bcf1ad79252acb041a873de74f96f2f1f19ca1689e",
+    "exactOriginalFunctionBodies": true,
+    "providerCount": 5,
+    "modelCount": 9,
+    "adapters": 5,
+    "sources": [
+      "builtin",
+      "discovered",
+      "manual"
+    ],
+    "modelProviderRouteSemanticsEqual": true,
+    "preferencesSemanticsEqual": true,
+    "recentShapeEqual": true,
+    "scope": "exact extracted original pure normalizers; not Electron AppState or IPC integration"
+  },
+  "media": {
+    "pngFilesVerified": 8,
+    "wavFilesVerified": 3,
+    "mp4Probe": {
+      "programs": [],
+      "stream_groups": [],
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 32,
+          "height": 32,
+          "pix_fmt": "yuv420p",
+          "nb_frames": "2"
+        }
+      ],
+      "format": {
+        "duration": "0.500000"
+      }
+    },
+    "mp4DecodeExitCode": 0,
+    "sameNameSameContent": true,
+    "sameNameDifferentContent": true,
+    "fixtureBytesAndMtimeUnchangedDuringMediaChecks": true,
+    "scope": "Pillow/wave/ffprobe/ffmpeg synthetic-file validity only; not AVFoundation/GPUI playback evidence"
+  },
+  "recipeChecks": {
+    "nodes501Rejected": true,
+    "connections1001Rejected": true,
+    "oversizeMediaAndSymlinkRecipesNotRun": true
+  },
+  "limitations": [
+    "Native Rust consumer and importer were not run",
+    "No Electron runtime/IPC/Keychain loaded",
+    "Recent filesystem existence pruning and URL IPC validation not exercised",
+    "20MiB/symlink/media-size recipes not materialized"
+  ],
+  "commands": [
+    {
+      "argv": [
+        "node",
+        "--experimental-strip-types",
+        ".local-data/stage3-fixture-preparation-k758998/validate_legacy.mjs"
+      ],
+      "exitCode": 0
+    },
+    {
+      "argv": [
+        "/Users/ctexthuang/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/bin/python3",
+        ".local-data/stage3-fixture-preparation-k758998/verify_media.py"
+      ],
+      "exitCode": 0
+    }
+  ],
+  "sourceInputSha256": {
+    "src/shared/domain/canvas-document.ts": "7aea12df3f37741ed454b318198a91ae7f2fa37e985ca93b2f42a11b4e5367d9",
+    "src/shared/domain/models.ts": "728b925c611b3d56354b2f02f8ceafa505e54853a85e90a33218adacd1b62304",
+    "src/renderer/features/canvas/canvas-graph.ts": "d228f061a49b27e22c214af441c3c26b572d160d1d1c955718d12b0efeda272a",
+    "src/main/application/app-state.ts": "e22c7be420ddce6d2df488bcf1ad79252acb041a873de74f96f2f1f19ca1689e",
+    "package.json": "f79e3f0c40a51a316b0ef1d81fbad9dd6cdcb5bcd94e48d811fb586143ef3cd9",
+    "pnpm-lock.yaml": "bd57a6e347a3ebff0551ad3bfea0760a7840ddb13de7d7f2aa372a24e1759389"
+  },
+  "evidenceRoot": ".local-data/stage3-fixture-preparation-k758998",
+  "evidenceSha256": {
+    "preparation.json": "dd52e6df174be7155f65f5351d3b4d05e696a5fb085104627abf80e3f557e344",
+    "legacy-validation.json": "02734db93555d7cf5a08909c47c8225d860564625f041679522c7698db9fc172",
+    "media-validation.json": "ac668393987931dfa9d6125c501eef484f15363529dc07e638bee0dda879ffde"
+  }
+}

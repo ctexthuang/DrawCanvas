@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "name": "SYNTHETIC minimal",
+  "nodes": [
+    {
+      "id": "synthetic-note",
+      "type": "note",
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": -20.5,
+      "y": 1250.25,
+      "width": 900,
+      "height": 900,
+      "color": "#23c8ff",
+      "workflowStatus": "failed",
+      "workflowError": "Synthetic pre-existing failure; do not parse as a code"
+    }
+  ],
+  "connections": [],
+  "viewport": {
+    "x": 80,
+    "y": 70,
+    "zoom": 1
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}

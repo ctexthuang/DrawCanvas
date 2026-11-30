@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "name": "SYNTHETIC minimal",
+  "nodes": [
+    {
+      "id": "synthetic-prompt",
+      "type": "synthetic-unknown",
+      "title": "SYNTHETIC prompt",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": -20.5,
+      "y": 10.25,
+      "width": 272,
+      "height": 199,
+      "color": "#23c8ff"
+    }
+  ],
+  "connections": [],
+  "viewport": {
+    "x": 80,
+    "y": 70,
+    "zoom": 1
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}

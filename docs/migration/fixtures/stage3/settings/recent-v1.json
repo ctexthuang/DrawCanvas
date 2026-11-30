@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "name": "SYNTHETIC managed project",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "nodeCount": 12,
+      "colors": [
+        "#23c8ff"
+      ],
+      "relativePath": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.drawcanvas"
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "name": "SYNTHETIC external project",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "nodeCount": 0,
+      "colors": [],
+      "externalPath": "/tmp/drawcanvas-synthetic-stage3/external/project.drawcanvas"
+    },
+    {
+      "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "name": "SYNTHETIC intentionally missing",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "nodeCount": 0,
+      "colors": [],
+      "relativePath": "synthetic-intentionally-missing.drawcanvas"
+    }
+  ]
+}

@@ -1,0 +1,1031 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "drawcanvas-stage3-synthetic-v1",
+  "synthetic": true,
+  "description": "Only synthetic reusable compatibility inputs; native expectations are not executed results",
+  "entries": {
+    "completeBundle": "sourceBundle/project.drawcanvas",
+    "minimal": "canvas-min.json",
+    "missingMedia": "variants/missing-media/project.drawcanvas",
+    "recovery": "variants/legacy-recovery/project.drawcanvas",
+    "modelV8": "settings/model-config-v8-no-native.json",
+    "prefsV3": "settings/prefs-v3.json",
+    "recentV1": "settings/recent-v1.json",
+    "graphCases": "graph-operation-cases.json",
+    "largeRecipes": "large-and-runtime-recipes.json"
+  },
+  "sourceDocumentId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "mediaNames": {
+    "imageA": "11111111-1111-4111-8111-111111111111.png",
+    "imageB": "22222222-2222-4222-8222-222222222222.png",
+    "video": "33333333-3333-4333-8333-333333333333.mp4",
+    "audio": "44444444-4444-4444-8444-444444444444.wav"
+  },
+  "sourceMustRemainReadOnly": true,
+  "importAlwaysAssignsNewDocumentId": true,
+  "nativeExpectationsExecuted": false,
+  "legacyChecks": "verification-summary.json",
+  "limits": {
+    "documentMaxBytes": 20971520,
+    "jsonMaxContainerDepth": 64,
+    "imageMaxBytes": 26214400,
+    "videoMaxBytes": 314572800,
+    "audioMaxBytes": 52428800,
+    "extraFieldsDepthBudget": "Separate from parser depth; follow lead-approved policy"
+  },
+  "cases": [
+    {
+      "id": "complete-source-bundle",
+      "path": "sourceBundle/project.drawcanvas",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "expectedDiagnostics": [
+        "DOCUMENT_ID_REASSIGNED"
+      ],
+      "assertions": [
+        "12 node types present; all known optional node fields occur",
+        "new imported documentId != sourceDocumentId",
+        "viewport.zoom == 8",
+        "videoDuration == 15",
+        "note width/height == 900",
+        "audioPitch == -10",
+        "all nested extras survive",
+        "imageFileNames preserve [A,A,B] order and repetitions",
+        "source bytes and mtime unchanged"
+      ],
+      "mediaRoot": "sourceBundle/library",
+      "operation": "import_document",
+      "legacyObserved": {
+        "id": "complete-source-bundle",
+        "path": "sourceBundle/project.drawcanvas",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "minimal",
+      "path": "canvas-min.json",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "minimal",
+        "path": "canvas-min.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "missing-media",
+      "path": "variants/missing-media/project.drawcanvas",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "expectedDiagnostics": [
+        "DOCUMENT_ID_REASSIGNED",
+        "MEDIA_MISSING"
+      ],
+      "assertions": [
+        "Missing A references remain unchanged; B/MP4/WAV are present; no synthetic replacement"
+      ],
+      "operation": "import_document",
+      "legacyObserved": {
+        "id": "missing-media",
+        "path": "variants/missing-media/project.drawcanvas",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "legacy-recovery",
+      "path": "variants/legacy-recovery/project.drawcanvas",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "expectedDiagnostics": [
+        "DOCUMENT_ID_REASSIGNED",
+        "STORYBOARD_SPLIT",
+        "INTERRUPTED_TASK_MARKED_FAILED"
+      ],
+      "assertions": [
+        "one added shot-list and linking edge; existing shot-list retained",
+        "queued/generating/workflow running become failed",
+        "source JSON remains unchanged; migrated memory is dirty on managed open"
+      ],
+      "operation": "import_document",
+      "legacyObserved": {
+        "id": "legacy-recovery",
+        "path": "variants/legacy-recovery/project.drawcanvas",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "same-name-same-content",
+      "path": "sourceBundle/project.drawcanvas",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "setupSeed": "collision-target-same",
+      "expectedDiagnostics": [
+        "DOCUMENT_ID_REASSIGNED",
+        "MEDIA_REUSED"
+      ],
+      "assertions": [
+        "A name retained and bytes reused; source unchanged"
+      ],
+      "operation": "import_document",
+      "legacyObserved": {
+        "id": "same-name-same-content",
+        "path": "sourceBundle/project.drawcanvas",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "same-name-different-content",
+      "path": "sourceBundle/project.drawcanvas",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "setupSeed": "collision-target-different",
+      "expectedDiagnostics": [
+        "DOCUMENT_ID_REASSIGNED",
+        "MEDIA_RENAMED"
+      ],
+      "assertions": [
+        "existing target A remains unchanged",
+        "source A copied to new UUID; every A reference rewritten consistently",
+        "reference array order and repeated entries retained"
+      ],
+      "operation": "import_document",
+      "legacyObserved": {
+        "id": "same-name-different-content",
+        "path": "sourceBundle/project.drawcanvas",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "duplicate-node-id",
+      "path": "variants/duplicate-node-id.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "note": "Legacy shape validator does not enforce unique node identity; native ambiguous identity must not be written",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "duplicate-node-id",
+        "path": "variants/duplicate-node-id.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "legacy-dangling-and-duplicate-edges",
+      "path": "variants/legacy-dangling-and-duplicate-edges.json",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "assertions": [
+        "read and save preserve all 3 existing edges; do not sanitize silently"
+      ],
+      "newConnectionExpectations": [
+        {
+          "from": "synthetic-prompt",
+          "to": "synthetic-missing",
+          "reason": "NODE_MISSING"
+        },
+        {
+          "from": "synthetic-prompt",
+          "to": "synthetic-generator",
+          "reason": "DUPLICATE_EDGE"
+        }
+      ],
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "legacy-dangling-and-duplicate-edges",
+        "path": "variants/legacy-dangling-and-duplicate-edges.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "unknown-version",
+      "path": "variants/unknown-version.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "unknown-version",
+        "path": "variants/unknown-version.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "unknown-node-type",
+      "path": "variants/unknown-node-type.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "unknown-node-type",
+        "path": "variants/unknown-node-type.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "node-title-over-limit",
+      "path": "variants/node-title-over-limit.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "node-title-over-limit",
+        "path": "variants/node-title-over-limit.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "node-title-null",
+      "path": "variants/node-title-null.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "node-title-null",
+        "path": "variants/node-title-null.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "node-width-zero",
+      "path": "variants/node-width-zero.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "node-width-zero",
+        "path": "variants/node-width-zero.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "layer-bounds-outside-source",
+      "path": "variants/layer-bounds-outside-source.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "layer-bounds-outside-source",
+        "path": "variants/layer-bounds-outside-source.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "escaped-duplicate-key",
+      "path": "variants/escaped-duplicate-key.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "note": "Legacy JSON.parse keeps last id; native rejects duplicate decoded keys before Value",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "escaped-duplicate-key",
+        "path": "variants/escaped-duplicate-key.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "invalid-utf8",
+      "path": "variants/invalid-utf8.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "note": "Legacy read-as-utf8 replaces invalid byte with U+FFFD; native must reject, not repair text",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "invalid-utf8",
+        "path": "variants/invalid-utf8.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "lone-surrogate",
+      "path": "variants/lone-surrogate.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "note": "Legacy JSON.parse accepts lone UTF-16 surrogate; native rejects",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "lone-surrogate",
+        "path": "variants/lone-surrogate.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "nonfinite-coordinate",
+      "path": "variants/nonfinite-coordinate.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE",
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "nonfinite-coordinate",
+        "path": "variants/nonfinite-coordinate.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": false,
+        "expectedLegacy": false,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "depth-64-array-empty",
+      "path": "variants/depth-64-array-empty.json",
+      "nativeExpected": "parser_accept",
+      "legacyCanvasExpected": true,
+      "expectedCode": null,
+      "containerDepth": 64,
+      "note": "Parser-layer 64/65 boundary; extra-field depth budget is separate and must follow the lead-approved policy",
+      "operation": "parse_bounded_json",
+      "legacyObserved": {
+        "id": "depth-64-array-empty",
+        "path": "variants/depth-64-array-empty.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "depth-64-object-empty",
+      "path": "variants/depth-64-object-empty.json",
+      "nativeExpected": "parser_accept",
+      "legacyCanvasExpected": true,
+      "expectedCode": null,
+      "containerDepth": 64,
+      "note": "Parser-layer 64/65 boundary; extra-field depth budget is separate and must follow the lead-approved policy",
+      "operation": "parse_bounded_json",
+      "legacyObserved": {
+        "id": "depth-64-object-empty",
+        "path": "variants/depth-64-object-empty.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "depth-64-mixed-scalar",
+      "path": "variants/depth-64-mixed-scalar.json",
+      "nativeExpected": "parser_accept",
+      "legacyCanvasExpected": true,
+      "expectedCode": null,
+      "containerDepth": 64,
+      "note": "Parser-layer 64/65 boundary; extra-field depth budget is separate and must follow the lead-approved policy",
+      "operation": "parse_bounded_json",
+      "legacyObserved": {
+        "id": "depth-64-mixed-scalar",
+        "path": "variants/depth-64-mixed-scalar.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "depth-65-array-empty",
+      "path": "variants/depth-65-array-empty.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "containerDepth": 65,
+      "note": "Parser-layer 64/65 boundary; extra-field depth budget is separate and must follow the lead-approved policy",
+      "operation": "parse_bounded_json",
+      "legacyObserved": {
+        "id": "depth-65-array-empty",
+        "path": "variants/depth-65-array-empty.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "depth-65-object-empty",
+      "path": "variants/depth-65-object-empty.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "containerDepth": 65,
+      "note": "Parser-layer 64/65 boundary; extra-field depth budget is separate and must follow the lead-approved policy",
+      "operation": "parse_bounded_json",
+      "legacyObserved": {
+        "id": "depth-65-object-empty",
+        "path": "variants/depth-65-object-empty.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "depth-65-mixed-scalar",
+      "path": "variants/depth-65-mixed-scalar.json",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": true,
+      "expectedCode": "INVALID_FILE",
+      "containerDepth": 65,
+      "note": "Parser-layer 64/65 boundary; extra-field depth budget is separate and must follow the lead-approved policy",
+      "operation": "parse_bounded_json",
+      "legacyObserved": {
+        "id": "depth-65-mixed-scalar",
+        "path": "variants/depth-65-mixed-scalar.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "exact-500-nodes-1000-edges",
+      "path": "variants/exact-500-nodes-1000-edges.json",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": true,
+      "operation": "parse_canvas_document_v1",
+      "legacyObserved": {
+        "id": "exact-500-nodes-1000-edges",
+        "path": "variants/exact-500-nodes-1000-edges.json",
+        "jsonParseSucceeded": true,
+        "validatorResult": true,
+        "expectedLegacy": true,
+        "matchesExpected": true
+      }
+    },
+    {
+      "id": "model-v8-no-native",
+      "path": "settings/model-config-v8-no-native.json",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": null,
+      "kind": "modelConfig",
+      "assertions": [
+        "top-level schemaVersion remains 8",
+        "no _native implies configRevision 0 and no usable native credentials",
+        "five adapter instances retained; builtin/discovered/manual and disabled unshown entry retained",
+        "opaque synthetic encryptedApiKey preserved without decryption",
+        "three ordered image route candidates preserved",
+        "editing visible route does not remove unshown models or noneditable known fields"
+      ],
+      "operation": "read_model_config_v8"
+    },
+    {
+      "id": "prefs-v3",
+      "path": "settings/prefs-v3.json",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": null,
+      "kind": "preferences",
+      "assertions": [
+        "schema 3 and theme/accent/favorites retained",
+        "storageDirectory is synthetic placeholder; adapt only in private test root"
+      ],
+      "operation": "read_preferences_v3"
+    },
+    {
+      "id": "recent-v1",
+      "path": "settings/recent-v1.json",
+      "nativeExpected": "accept",
+      "legacyCanvasExpected": null,
+      "kind": "recent",
+      "assertions": [
+        "no persisted location field",
+        "managed/external references are setup inputs; missing project pruned on listing, not by shape validation"
+      ],
+      "operation": "read_recent_projects_v1"
+    }
+  ],
+  "graphCases": [
+    {
+      "id": "valid-new-edge",
+      "from": "synthetic-prompt",
+      "to": "synthetic-generator",
+      "expectedOk": true
+    },
+    {
+      "id": "self",
+      "from": "synthetic-image",
+      "to": "synthetic-image",
+      "expectedOk": false,
+      "nativeReason": "SELF"
+    },
+    {
+      "id": "missing-node",
+      "from": "synthetic-prompt",
+      "to": "synthetic-missing",
+      "expectedOk": false,
+      "nativeReason": "NODE_MISSING"
+    },
+    {
+      "id": "type-not-allowed",
+      "from": "synthetic-note",
+      "to": "synthetic-prompt",
+      "expectedOk": false,
+      "nativeReason": "TYPE_NOT_ALLOWED"
+    },
+    {
+      "id": "duplicate-edge",
+      "from": "synthetic-chat",
+      "to": "synthetic-prompt",
+      "expectedOk": false,
+      "nativeReason": "DUPLICATE_EDGE"
+    },
+    {
+      "id": "cycle",
+      "from": "synthetic-compositor",
+      "to": "synthetic-image",
+      "expectedOk": false,
+      "nativeReason": "CYCLE"
+    },
+    {
+      "id": "image-not-ready",
+      "from": "synthetic-image",
+      "to": "synthetic-generator",
+      "clearImageSource": true,
+      "expectedOk": false,
+      "nativeReason": "IMAGE_NOT_READY"
+    },
+    {
+      "id": "layer-split-one-input",
+      "from": "synthetic-image-other",
+      "to": "synthetic-layer-split",
+      "addOtherImage": true,
+      "expectedOk": false,
+      "nativeReason": "LAYER_SPLIT_HAS_SOURCE"
+    }
+  ],
+  "runtimeRecipes": [
+    {
+      "id": "document-over-20MiB",
+      "mutation": "set syntheticOversizePayload to ASCII x repeated 20*1024*1024; serialize compact UTF-8",
+      "nativeExpected": "reject",
+      "expectedCode": "INVALID_FILE",
+      "assertion": "file bytes exceed 20 MiB before parsing; source/target unchanged"
+    },
+    {
+      "id": "501-nodes",
+      "baseDocument": "variants/exact-500-nodes-1000-edges.json",
+      "mutation": "append one valid unique prompt node",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE"
+    },
+    {
+      "id": "1001-connections",
+      "baseDocument": "variants/exact-500-nodes-1000-edges.json",
+      "mutation": "append a unique p-0 to g-4 connection",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE"
+    },
+    {
+      "id": "symlink-media-escape",
+      "mutation": "inside a private temp bundle replace A with symlink to a sibling private temp file outside source root",
+      "nativeExpected": "reject",
+      "expectedCode": "INVALID_FILE",
+      "assertion": "source canonical root containment; no real paths or user media"
+    },
+    {
+      "id": "media-over-25MiB",
+      "mutation": "copy valid PNG A header/body then pad to 25*1024*1024+1 bytes in a private temp file",
+      "nativeExpected": "reject",
+      "expectedCode": "INVALID_FILE",
+      "assertion": "byte limit before decoding"
+    }
+  ],
+  "files": [
+    {
+      "path": "README.md",
+      "byteLength": 10058,
+      "sha256": "756531374d67be4c9432227a91b6daf411b73081da5e20699be97a4ee70fae94",
+      "role": "documentation",
+      "caseIds": []
+    },
+    {
+      "path": "canvas-min.json",
+      "byteLength": 238,
+      "sha256": "963751eb632b429b4168e6909783f188d5880188cd4cda158e94b67ce36a86c7",
+      "role": "document",
+      "caseIds": [
+        "minimal"
+      ]
+    },
+    {
+      "path": "collision-target-different/library/images/11111111-1111-4111-8111-111111111111.png",
+      "byteLength": 114,
+      "sha256": "e65bfc27b9b40688ecccb39cbf8f927cbb6b2b72ab157c7033bf58a4295a5721",
+      "role": "collisionSeed",
+      "caseIds": []
+    },
+    {
+      "path": "collision-target-different.png",
+      "byteLength": 114,
+      "sha256": "e65bfc27b9b40688ecccb39cbf8f927cbb6b2b72ab157c7033bf58a4295a5721",
+      "role": "collisionSeed",
+      "caseIds": []
+    },
+    {
+      "path": "collision-target-same/library/images/11111111-1111-4111-8111-111111111111.png",
+      "byteLength": 127,
+      "sha256": "80c79cf8237f16fcb9138de3ca8d7b9d35d58d8d02357d3bc9e7305128ffb013",
+      "role": "collisionSeed",
+      "caseIds": []
+    },
+    {
+      "path": "graph-operation-cases.json",
+      "byteLength": 1502,
+      "sha256": "a6c53888de77f9fae225c7e2f2786bf48ff8fd93435778372890845204502e4d",
+      "role": "testRecipe",
+      "caseIds": []
+    },
+    {
+      "path": "large-and-runtime-recipes.json",
+      "byteLength": 1580,
+      "sha256": "2b9875c6902d48a4e6f9e33b5f2e21c7536fb64902c11ea4b11c0cfa2c2387d7",
+      "role": "testRecipe",
+      "caseIds": []
+    },
+    {
+      "path": "settings/model-config-v8-no-native.json",
+      "byteLength": 8384,
+      "sha256": "4fc7723a3f9bc4d2c54d68464e47abd20ffbed75c55790cd16dfc2695ec70770",
+      "role": "settingsFixture",
+      "caseIds": [
+        "model-v8-no-native"
+      ]
+    },
+    {
+      "path": "settings/prefs-v3.json",
+      "byteLength": 253,
+      "sha256": "6d69677c66d0627d592b5d785a02798212ee4402321ade33f7c4e30983f5e746",
+      "role": "settingsFixture",
+      "caseIds": [
+        "prefs-v3"
+      ]
+    },
+    {
+      "path": "settings/recent-v1.json",
+      "byteLength": 893,
+      "sha256": "958b9c2c90f4f47da1764a47aab6bb01578f626ca9178b5c783e9a5485e657f4",
+      "role": "settingsFixture",
+      "caseIds": [
+        "recent-v1"
+      ]
+    },
+    {
+      "path": "sourceBundle/library/audios/44444444-4444-4444-8444-444444444444.wav",
+      "byteLength": 1644,
+      "sha256": "0390ff90fb9e2a926d3447b3d990b2c18e0ec33500bd585b0976f9925187111a",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "sourceBundle/library/images/11111111-1111-4111-8111-111111111111.png",
+      "byteLength": 127,
+      "sha256": "80c79cf8237f16fcb9138de3ca8d7b9d35d58d8d02357d3bc9e7305128ffb013",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "sourceBundle/library/images/22222222-2222-4222-8222-222222222222.png",
+      "byteLength": 127,
+      "sha256": "29a81fee52b4609d5f0f0b1de86b327a28f7f94f4a46fec2baf5ef7859e3a957",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "sourceBundle/library/videos/33333333-3333-4333-8333-333333333333.mp4",
+      "byteLength": 1455,
+      "sha256": "7561ecaec62d4b72edef525a40b9d187e6c81874bef361ed1246b47f709ad318",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "sourceBundle/project.drawcanvas",
+      "byteLength": 8147,
+      "sha256": "b2bcfb15a7cbad87997592f33abee125b420bfe74df6be6e19f2600f414ec061",
+      "role": "document",
+      "caseIds": [
+        "complete-source-bundle",
+        "same-name-same-content",
+        "same-name-different-content"
+      ]
+    },
+    {
+      "path": "variants/depth-64-array-empty.json",
+      "byteLength": 8453,
+      "sha256": "e040d5be57e3cfd931f4341311eec01f07e0e3dfce3e4d9deea1c2132988c7ba",
+      "role": "document",
+      "caseIds": [
+        "depth-64-array-empty"
+      ]
+    },
+    {
+      "path": "variants/depth-64-mixed-scalar.json",
+      "byteLength": 8958,
+      "sha256": "c8175fdbd8330294e5a6e89a9533f1ca0e0bbe6c95e26193026c3de15e6cc26d",
+      "role": "document",
+      "caseIds": [
+        "depth-64-mixed-scalar"
+      ]
+    },
+    {
+      "path": "variants/depth-64-object-empty.json",
+      "byteLength": 8949,
+      "sha256": "c65be382c23eb3897cdba34ac10bab4e51f3cedd406784912d8cc027a8064524",
+      "role": "document",
+      "caseIds": [
+        "depth-64-object-empty"
+      ]
+    },
+    {
+      "path": "variants/depth-65-array-empty.json",
+      "byteLength": 8711,
+      "sha256": "c29e6b354e69ac70f30dbcbeb6d7d11c43bce7735a3a71dff5ff79ea12c6e5d5",
+      "role": "document",
+      "caseIds": [
+        "depth-65-array-empty"
+      ]
+    },
+    {
+      "path": "variants/depth-65-mixed-scalar.json",
+      "byteLength": 9228,
+      "sha256": "7b13ff40ef0a504ba595c66f186d680b39bc5bb1fdef1f773f6f7882076c86c2",
+      "role": "document",
+      "caseIds": [
+        "depth-65-mixed-scalar"
+      ]
+    },
+    {
+      "path": "variants/depth-65-object-empty.json",
+      "byteLength": 9215,
+      "sha256": "9d7b2978b21f9890edb9acb7be25db402ca85e5637688d712e888a309d60278e",
+      "role": "document",
+      "caseIds": [
+        "depth-65-object-empty"
+      ]
+    },
+    {
+      "path": "variants/duplicate-node-id.json",
+      "byteLength": 8143,
+      "sha256": "3a46e80f086366edae463aae8e513b0bb5ee47f564938bcc4a54b5bb9b59ef11",
+      "role": "document",
+      "caseIds": [
+        "duplicate-node-id"
+      ]
+    },
+    {
+      "path": "variants/escaped-duplicate-key.json",
+      "byteLength": 237,
+      "sha256": "e173ff4317c628e2f4193baedd166285924f11f81e187de75c1b4394a27b9b0f",
+      "role": "document",
+      "caseIds": [
+        "escaped-duplicate-key"
+      ]
+    },
+    {
+      "path": "variants/exact-500-nodes-1000-edges.json",
+      "byteLength": 136255,
+      "sha256": "e1af7512d8719d8c22a0fc57e915927e72e59740f0acb117120844978bf8649d",
+      "role": "document",
+      "caseIds": [
+        "exact-500-nodes-1000-edges"
+      ]
+    },
+    {
+      "path": "variants/invalid-utf8.json",
+      "byteLength": 190,
+      "sha256": "ecba56f08aa406adb6e2197ef94370835e70d30847f61f2a8ea4a9b265342649",
+      "role": "document",
+      "caseIds": [
+        "invalid-utf8"
+      ]
+    },
+    {
+      "path": "variants/layer-bounds-outside-source.json",
+      "byteLength": 8147,
+      "sha256": "dfc6a15d17352486797682c6bce2cc752c90e055cbbb0d179ee2c2425cd37aa4",
+      "role": "document",
+      "caseIds": [
+        "layer-bounds-outside-source"
+      ]
+    },
+    {
+      "path": "variants/legacy-dangling-and-duplicate-edges.json",
+      "byteLength": 1495,
+      "sha256": "6cb867fafd9497befeb1a2261ac98b515add1e5ffe51eb12f51cb1094fbbe6c6",
+      "role": "document",
+      "caseIds": [
+        "legacy-dangling-and-duplicate-edges"
+      ]
+    },
+    {
+      "path": "variants/legacy-recovery/library/audios/44444444-4444-4444-8444-444444444444.wav",
+      "byteLength": 1644,
+      "sha256": "0390ff90fb9e2a926d3447b3d990b2c18e0ec33500bd585b0976f9925187111a",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/legacy-recovery/library/images/11111111-1111-4111-8111-111111111111.png",
+      "byteLength": 127,
+      "sha256": "80c79cf8237f16fcb9138de3ca8d7b9d35d58d8d02357d3bc9e7305128ffb013",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/legacy-recovery/library/images/22222222-2222-4222-8222-222222222222.png",
+      "byteLength": 127,
+      "sha256": "29a81fee52b4609d5f0f0b1de86b327a28f7f94f4a46fec2baf5ef7859e3a957",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/legacy-recovery/library/videos/33333333-3333-4333-8333-333333333333.mp4",
+      "byteLength": 1455,
+      "sha256": "7561ecaec62d4b72edef525a40b9d187e6c81874bef361ed1246b47f709ad318",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/legacy-recovery/project.drawcanvas",
+      "byteLength": 8673,
+      "sha256": "4c4bd0de9dc2a1e9d36d233392ad2d9af294cd09c2c3a03c270db1417a54adaf",
+      "role": "document",
+      "caseIds": [
+        "legacy-recovery"
+      ]
+    },
+    {
+      "path": "variants/lone-surrogate.json",
+      "byteLength": 187,
+      "sha256": "470a8a5061938a45e5422153817e0a4f40ab5fe01eea8ed2a40d2fd88596c8eb",
+      "role": "document",
+      "caseIds": [
+        "lone-surrogate"
+      ]
+    },
+    {
+      "path": "variants/missing-media/library/audios/44444444-4444-4444-8444-444444444444.wav",
+      "byteLength": 1644,
+      "sha256": "0390ff90fb9e2a926d3447b3d990b2c18e0ec33500bd585b0976f9925187111a",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/missing-media/library/images/22222222-2222-4222-8222-222222222222.png",
+      "byteLength": 127,
+      "sha256": "29a81fee52b4609d5f0f0b1de86b327a28f7f94f4a46fec2baf5ef7859e3a957",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/missing-media/library/videos/33333333-3333-4333-8333-333333333333.mp4",
+      "byteLength": 1455,
+      "sha256": "7561ecaec62d4b72edef525a40b9d187e6c81874bef361ed1246b47f709ad318",
+      "role": "syntheticMedia",
+      "caseIds": []
+    },
+    {
+      "path": "variants/missing-media/project.drawcanvas",
+      "byteLength": 8147,
+      "sha256": "b2bcfb15a7cbad87997592f33abee125b420bfe74df6be6e19f2600f414ec061",
+      "role": "document",
+      "caseIds": [
+        "missing-media"
+      ]
+    },
+    {
+      "path": "variants/node-title-null.json",
+      "byteLength": 600,
+      "sha256": "8c1c2f6430426be9bc25f0e4758841884ba046f76853f6d604a38752d926d37e",
+      "role": "document",
+      "caseIds": [
+        "node-title-null"
+      ]
+    },
+    {
+      "path": "variants/node-title-over-limit.json",
+      "byteLength": 1099,
+      "sha256": "582c7726aeab48698782c1b51887e99413aaf1c7b82a4ce3740ab13259781bea",
+      "role": "document",
+      "caseIds": [
+        "node-title-over-limit"
+      ]
+    },
+    {
+      "path": "variants/node-width-zero.json",
+      "byteLength": 610,
+      "sha256": "2a47752ed26f05ba450d5f75f9ef4c13af5130458450eed18e6c06c5011f232e",
+      "role": "document",
+      "caseIds": [
+        "node-width-zero"
+      ]
+    },
+    {
+      "path": "variants/nonfinite-coordinate.json",
+      "byteLength": 265,
+      "sha256": "d74e5fab3992414d951816ec0f05682b345e5f0372c17fd3af4fba478c943b73",
+      "role": "document",
+      "caseIds": [
+        "nonfinite-coordinate"
+      ]
+    },
+    {
+      "path": "variants/unknown-node-type.json",
+      "byteLength": 512,
+      "sha256": "00cd41a9c57ef93c4651c1af33ae9b05f16cd79442454097321f1d96393693d1",
+      "role": "document",
+      "caseIds": [
+        "unknown-node-type"
+      ]
+    },
+    {
+      "path": "variants/unknown-version.json",
+      "byteLength": 238,
+      "sha256": "db8fd81da251d23fc121df348f3887af50bcac05e28a5cf2d741853cd9541076",
+      "role": "document",
+      "caseIds": [
+        "unknown-version"
+      ]
+    },
+    {
+      "path": "verification-summary.json",
+      "byteLength": 3815,
+      "sha256": "06edb5795e9a09d37d43adc6a49f0591ce9d1a4380b9e1940ca5672277b8d317",
+      "role": "verificationSummary",
+      "caseIds": []
+    }
+  ],
+  "indexedFileCount": 44,
+  "indexedByteLength": 273469,
+  "manifestSelfExcludedFromFileIndex": true,
+  "provenance": {
+    "sourceInputSha256": {
+      "src/shared/domain/canvas-document.ts": "7aea12df3f37741ed454b318198a91ae7f2fa37e985ca93b2f42a11b4e5367d9",
+      "src/shared/domain/models.ts": "728b925c611b3d56354b2f02f8ceafa505e54853a85e90a33218adacd1b62304",
+      "src/renderer/features/canvas/canvas-graph.ts": "d228f061a49b27e22c214af441c3c26b572d160d1d1c955718d12b0efeda272a",
+      "src/main/application/app-state.ts": "e22c7be420ddce6d2df488bcf1ad79252acb041a873de74f96f2f1f19ca1689e",
+      "package.json": "f79e3f0c40a51a316b0ef1d81fbad9dd6cdcb5bcd94e48d811fb586143ef3cd9",
+      "pnpm-lock.yaml": "bd57a6e347a3ebff0551ad3bfea0760a7840ddb13de7d7f2aa372a24e1759389"
+    },
+    "generatorEvidence": ".local-data/stage3-fixture-preparation-k758998/prepare_fixtures.py",
+    "python": "3.12 bundled; Pillow 12.3.0",
+    "node": "v22.23.2",
+    "ffmpegVersion": "ffmpeg version 9.0.2 Copyright (c) 2000-2026 the FFmpeg developers",
+    "ffprobeVersion": "ffprobe version 9.0.2 Copyright (c) 2007-2026 the FFmpeg developers"
+  }
+}

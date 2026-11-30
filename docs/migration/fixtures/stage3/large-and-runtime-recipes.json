@@ -1,0 +1,44 @@
+{
+  "synthetic": true,
+  "baseDocument": "canvas-min.json",
+  "generatedFilesAreNotCommitted": true,
+  "cases": [
+    {
+      "id": "document-over-20MiB",
+      "mutation": "set syntheticOversizePayload to ASCII x repeated 20*1024*1024; serialize compact UTF-8",
+      "nativeExpected": "reject",
+      "expectedCode": "INVALID_FILE",
+      "assertion": "file bytes exceed 20 MiB before parsing; source/target unchanged"
+    },
+    {
+      "id": "501-nodes",
+      "baseDocument": "variants/exact-500-nodes-1000-edges.json",
+      "mutation": "append one valid unique prompt node",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE"
+    },
+    {
+      "id": "1001-connections",
+      "baseDocument": "variants/exact-500-nodes-1000-edges.json",
+      "mutation": "append a unique p-0 to g-4 connection",
+      "nativeExpected": "reject",
+      "legacyCanvasExpected": false,
+      "expectedCode": "INVALID_FILE"
+    },
+    {
+      "id": "symlink-media-escape",
+      "mutation": "inside a private temp bundle replace A with symlink to a sibling private temp file outside source root",
+      "nativeExpected": "reject",
+      "expectedCode": "INVALID_FILE",
+      "assertion": "source canonical root containment; no real paths or user media"
+    },
+    {
+      "id": "media-over-25MiB",
+      "mutation": "copy valid PNG A header/body then pad to 25*1024*1024+1 bytes in a private temp file",
+      "nativeExpected": "reject",
+      "expectedCode": "INVALID_FILE",
+      "assertion": "byte limit before decoding"
+    }
+  ]
+}

@@ -1,0 +1,3870 @@
+{
+  "catalogVersion": "catalog-v1:sha256:550bae9209e6676e124ac32b367f74188cb9e1e22eb64311d4655b3422ebb742",
+  "data": {
+    "adapterIds": [
+      "openai",
+      "openai-sub2api",
+      "apimart",
+      "volcengine",
+      "minimax"
+    ],
+    "defaultModelKeys": {
+      "chat": "openai:gpt-5.6-sol",
+      "image": "openai:gpt-image-2"
+    },
+    "imageGenerationAspectRatios": [
+      "1:1",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "16:9",
+      "9:16",
+      "21:9",
+      "9:21"
+    ],
+    "imageGenerationResolutionTiers": [
+      "standard",
+      "2k",
+      "4k"
+    ],
+    "imageGenerationSizes": [
+      "auto",
+      "720x1280",
+      "832x1248",
+      "864x1152",
+      "1024x1024",
+      "1024x1536",
+      "1152x864",
+      "1152x2048",
+      "1248x832",
+      "1280x720",
+      "1296x3024",
+      "1344x576",
+      "1440x2560",
+      "1536x1024",
+      "1664x2496",
+      "1728x2304",
+      "2048x1152",
+      "2048x2048",
+      "2160x3840",
+      "2304x1728",
+      "2496x1664",
+      "2560x1440",
+      "3024x1296",
+      "3840x2160"
+    ],
+    "modelKinds": [
+      "image",
+      "video",
+      "chat",
+      "audio"
+    ],
+    "models": [
+      {
+        "description": "OpenAI · 适合日常高质量图像生成与快速编辑",
+        "displayName": "GPT Image 2.5 Flare",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-2.5-flare",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-2.5-flare",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI · 适合日常高质量图像生成与快速编辑",
+        "displayName": "GPT Image 2.5 Flare (2026-09-08)",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-2.5-flare-2026-09-08",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-2.5-flare-2026-09-08",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI · 适合高质量图像生成与精细编辑",
+        "displayName": "GPT Image 2.5 Sunburst",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-2.5-sunburst",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-2.5-sunburst",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI · 适合高质量图像生成与精细编辑",
+        "displayName": "GPT Image 2.5 Sunburst (2026-09-08)",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-2.5-sunburst-2026-09-08",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-2.5-sunburst-2026-09-08",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "badge": "推荐",
+        "description": "OpenAI · 默认图像生成模型",
+        "displayName": "GPT Image 2",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-2",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-2",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI · 通用图像生成模型",
+        "displayName": "GPT Image 1.5",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            }
+          ],
+          "supportedSizes": [
+            "1024x1024",
+            "1024x1536",
+            "1536x1024"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-1.5",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-1.5"
+      },
+      {
+        "description": "OpenAI · 基础图像生成模型",
+        "displayName": "GPT Image 1",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            }
+          ],
+          "supportedSizes": [
+            "1024x1024",
+            "1024x1536",
+            "1536x1024"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai:gpt-image-1",
+        "kind": "image",
+        "providerId": "openai",
+        "remoteModelId": "gpt-image-1"
+      },
+      {
+        "badge": "推荐",
+        "description": "OpenAI · 复杂推理、编码与专业任务的旗舰模型",
+        "displayName": "GPT-5.6 Sol",
+        "key": "openai:gpt-5.6-sol",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.6-sol"
+      },
+      {
+        "badge": "推荐",
+        "description": "OpenAI · 能力、延迟与成本均衡的通用模型",
+        "displayName": "GPT-5.6 Terra",
+        "key": "openai:gpt-5.6-terra",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.6-terra"
+      },
+      {
+        "description": "OpenAI · 面向低成本、高吞吐任务的轻量模型",
+        "displayName": "GPT-5.6 Luna",
+        "key": "openai:gpt-5.6-luna",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.6-luna"
+      },
+      {
+        "description": "OpenAI · 上一代复杂推理与专业工作模型",
+        "displayName": "GPT-5.5",
+        "key": "openai:gpt-5.5",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.5"
+      },
+      {
+        "description": "OpenAI · 稳定的通用推理与编码模型",
+        "displayName": "GPT-5.4",
+        "key": "openai:gpt-5.4",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.4"
+      },
+      {
+        "description": "OpenAI · 低延迟的中小型任务模型",
+        "displayName": "GPT-5.4 mini",
+        "key": "openai:gpt-5.4-mini",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.4-mini"
+      },
+      {
+        "description": "OpenAI · 简单高频任务的低成本模型",
+        "displayName": "GPT-5.4 nano",
+        "key": "openai:gpt-5.4-nano",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-5.4-nano"
+      },
+      {
+        "description": "OpenAI · 经典非推理通用模型",
+        "displayName": "GPT-4.1",
+        "key": "openai:gpt-4.1",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-4.1"
+      },
+      {
+        "description": "OpenAI · 更快、更经济的 GPT-4.1 变体",
+        "displayName": "GPT-4.1 mini",
+        "key": "openai:gpt-4.1-mini",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-4.1-mini"
+      },
+      {
+        "description": "OpenAI · 适合聚焦型对话任务的轻量模型",
+        "displayName": "GPT-4o mini",
+        "key": "openai:gpt-4o-mini",
+        "kind": "chat",
+        "providerId": "openai",
+        "remoteModelId": "gpt-4o-mini"
+      },
+      {
+        "description": "OpenAI 中转 · 适合日常高质量图像生成与快速编辑",
+        "displayName": "GPT Image 2.5 Flare",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-2.5-flare",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-2.5-flare",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI 中转 · 适合日常高质量图像生成与快速编辑",
+        "displayName": "GPT Image 2.5 Flare (2026-09-08)",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-2.5-flare-2026-09-08",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-2.5-flare-2026-09-08",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI 中转 · 适合高质量图像生成与精细编辑",
+        "displayName": "GPT Image 2.5 Sunburst",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-2.5-sunburst",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-2.5-sunburst",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI 中转 · 适合高质量图像生成与精细编辑",
+        "displayName": "GPT Image 2.5 Sunburst (2026-09-08)",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-2.5-sunburst-2026-09-08",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-2.5-sunburst-2026-09-08",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "badge": "推荐",
+        "description": "OpenAI 中转 · 默认图像生成模型",
+        "displayName": "GPT Image 2",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          },
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2048x1152"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "4k",
+            "value": "3840x2160"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "4k",
+            "value": "2160x3840"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "自动 · auto",
+              "value": "auto"
+            },
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            },
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "16:9 · 2K · 2048 × 1152",
+              "value": "2048x1152"
+            },
+            {
+              "label": "16:9 · 4K · 3840 × 2160",
+              "value": "3840x2160"
+            },
+            {
+              "label": "9:16 · 4K · 2160 × 3840",
+              "value": "2160x3840"
+            }
+          ],
+          "supportedSizes": [
+            "auto",
+            "1024x1024",
+            "1024x1536",
+            "1536x1024",
+            "2048x1152",
+            "2048x2048",
+            "2160x3840",
+            "3840x2160"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "auto",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "2160x3840",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "2048x1152",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "3840x2160",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-2",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-2",
+        "supportsAutomaticImageSize": true
+      },
+      {
+        "description": "OpenAI 中转 · 通用图像生成模型",
+        "displayName": "GPT Image 1.5",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            }
+          ],
+          "supportedSizes": [
+            "1024x1024",
+            "1024x1536",
+            "1536x1024"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-1.5",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-1.5"
+      },
+      {
+        "description": "OpenAI 中转 · 基础图像生成模型",
+        "displayName": "GPT Image 1",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1536x1024"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "1024x1536"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "3:2 · 标准 · 1536 × 1024",
+              "value": "1536x1024"
+            },
+            {
+              "label": "2:3 · 标准 · 1024 × 1536",
+              "value": "1024x1536"
+            }
+          ],
+          "supportedSizes": [
+            "1024x1024",
+            "1024x1536",
+            "1536x1024"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1024x1536",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "1536x1024",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "openai-sub2api:gpt-image-1",
+        "kind": "image",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-image-1"
+      },
+      {
+        "badge": "推荐",
+        "description": "OpenAI 中转 · 复杂推理、编码与专业任务的旗舰模型",
+        "displayName": "GPT-5.6 Sol",
+        "key": "openai-sub2api:gpt-5.6-sol",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.6-sol"
+      },
+      {
+        "badge": "推荐",
+        "description": "OpenAI 中转 · 能力、延迟与成本均衡的通用模型",
+        "displayName": "GPT-5.6 Terra",
+        "key": "openai-sub2api:gpt-5.6-terra",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.6-terra"
+      },
+      {
+        "description": "OpenAI 中转 · 面向低成本、高吞吐任务的轻量模型",
+        "displayName": "GPT-5.6 Luna",
+        "key": "openai-sub2api:gpt-5.6-luna",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.6-luna"
+      },
+      {
+        "description": "OpenAI 中转 · 上一代复杂推理与专业工作模型",
+        "displayName": "GPT-5.5",
+        "key": "openai-sub2api:gpt-5.5",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.5"
+      },
+      {
+        "description": "OpenAI 中转 · 稳定的通用推理与编码模型",
+        "displayName": "GPT-5.4",
+        "key": "openai-sub2api:gpt-5.4",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.4"
+      },
+      {
+        "description": "OpenAI 中转 · 低延迟的中小型任务模型",
+        "displayName": "GPT-5.4 mini",
+        "key": "openai-sub2api:gpt-5.4-mini",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.4-mini"
+      },
+      {
+        "description": "OpenAI 中转 · 简单高频任务的低成本模型",
+        "displayName": "GPT-5.4 nano",
+        "key": "openai-sub2api:gpt-5.4-nano",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-5.4-nano"
+      },
+      {
+        "description": "OpenAI 中转 · 经典非推理通用模型",
+        "displayName": "GPT-4.1",
+        "key": "openai-sub2api:gpt-4.1",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-4.1"
+      },
+      {
+        "description": "OpenAI 中转 · 更快、更经济的 GPT-4.1 变体",
+        "displayName": "GPT-4.1 mini",
+        "key": "openai-sub2api:gpt-4.1-mini",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-4.1-mini"
+      },
+      {
+        "description": "OpenAI 中转 · 适合聚焦型对话任务的轻量模型",
+        "displayName": "GPT-4o mini",
+        "key": "openai-sub2api:gpt-4o-mini",
+        "kind": "chat",
+        "providerId": "openai-sub2api",
+        "remoteModelId": "gpt-4o-mini"
+      },
+      {
+        "badge": "推荐",
+        "description": "火山方舟最新图片生成模型，支持知识增强与专业场景生成",
+        "displayName": "Doubao Seedream 5.0",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "4:3",
+            "tier": "2k",
+            "value": "2304x1728"
+          },
+          {
+            "aspectRatio": "3:4",
+            "tier": "2k",
+            "value": "1728x2304"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "2k",
+            "value": "2496x1664"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "2k",
+            "value": "1664x2496"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2560x1440"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "2k",
+            "value": "1440x2560"
+          },
+          {
+            "aspectRatio": "21:9",
+            "tier": "2k",
+            "value": "3024x1296"
+          },
+          {
+            "aspectRatio": "9:21",
+            "tier": "2k",
+            "value": "1296x3024"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "2048x2048",
+          "options": [
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "4:3 · 2K · 2304 × 1728",
+              "value": "2304x1728"
+            },
+            {
+              "label": "3:4 · 2K · 1728 × 2304",
+              "value": "1728x2304"
+            },
+            {
+              "label": "3:2 · 2K · 2496 × 1664",
+              "value": "2496x1664"
+            },
+            {
+              "label": "2:3 · 2K · 1664 × 2496",
+              "value": "1664x2496"
+            },
+            {
+              "label": "16:9 · 2K · 2560 × 1440",
+              "value": "2560x1440"
+            },
+            {
+              "label": "9:16 · 2K · 1440 × 2560",
+              "value": "1440x2560"
+            },
+            {
+              "label": "21:9 · 2K · 3024 × 1296",
+              "value": "3024x1296"
+            },
+            {
+              "label": "9:21 · 2K · 1296 × 3024",
+              "value": "1296x3024"
+            }
+          ],
+          "supportedSizes": [
+            "1296x3024",
+            "1440x2560",
+            "1664x2496",
+            "1728x2304",
+            "2048x2048",
+            "2304x1728",
+            "2496x1664",
+            "2560x1440",
+            "3024x1296"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1728x2304",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "2304x1728",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1296x3024",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "3024x1296",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1728x2304",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "2304x1728",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "3024x1296",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "volcengine:doubao-seedream-5-0-260128",
+        "kind": "image",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seedream-5-0-260128"
+      },
+      {
+        "description": "Seedream 5.0 轻量版本，适合低延迟图片生成",
+        "displayName": "Doubao Seedream 5.0 Lite",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "4:3",
+            "tier": "2k",
+            "value": "2304x1728"
+          },
+          {
+            "aspectRatio": "3:4",
+            "tier": "2k",
+            "value": "1728x2304"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "2k",
+            "value": "2496x1664"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "2k",
+            "value": "1664x2496"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2560x1440"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "2k",
+            "value": "1440x2560"
+          },
+          {
+            "aspectRatio": "21:9",
+            "tier": "2k",
+            "value": "3024x1296"
+          },
+          {
+            "aspectRatio": "9:21",
+            "tier": "2k",
+            "value": "1296x3024"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "2048x2048",
+          "options": [
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "4:3 · 2K · 2304 × 1728",
+              "value": "2304x1728"
+            },
+            {
+              "label": "3:4 · 2K · 1728 × 2304",
+              "value": "1728x2304"
+            },
+            {
+              "label": "3:2 · 2K · 2496 × 1664",
+              "value": "2496x1664"
+            },
+            {
+              "label": "2:3 · 2K · 1664 × 2496",
+              "value": "1664x2496"
+            },
+            {
+              "label": "16:9 · 2K · 2560 × 1440",
+              "value": "2560x1440"
+            },
+            {
+              "label": "9:16 · 2K · 1440 × 2560",
+              "value": "1440x2560"
+            },
+            {
+              "label": "21:9 · 2K · 3024 × 1296",
+              "value": "3024x1296"
+            },
+            {
+              "label": "9:21 · 2K · 1296 × 3024",
+              "value": "1296x3024"
+            }
+          ],
+          "supportedSizes": [
+            "1296x3024",
+            "1440x2560",
+            "1664x2496",
+            "1728x2304",
+            "2048x2048",
+            "2304x1728",
+            "2496x1664",
+            "2560x1440",
+            "3024x1296"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1728x2304",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "2304x1728",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1296x3024",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "3024x1296",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1728x2304",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "2304x1728",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "3024x1296",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "volcengine:doubao-seedream-5-0-lite-260128",
+        "kind": "image",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seedream-5-0-lite-260128"
+      },
+      {
+        "description": "支持高质量生成、图像编辑与 4K 输出的稳定版本",
+        "displayName": "Doubao Seedream 4.5",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "2k",
+            "value": "2048x2048"
+          },
+          {
+            "aspectRatio": "4:3",
+            "tier": "2k",
+            "value": "2304x1728"
+          },
+          {
+            "aspectRatio": "3:4",
+            "tier": "2k",
+            "value": "1728x2304"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "2k",
+            "value": "2496x1664"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "2k",
+            "value": "1664x2496"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "2k",
+            "value": "2560x1440"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "2k",
+            "value": "1440x2560"
+          },
+          {
+            "aspectRatio": "21:9",
+            "tier": "2k",
+            "value": "3024x1296"
+          },
+          {
+            "aspectRatio": "9:21",
+            "tier": "2k",
+            "value": "1296x3024"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "2048x2048",
+          "options": [
+            {
+              "label": "1:1 · 2K · 2048 × 2048",
+              "value": "2048x2048"
+            },
+            {
+              "label": "4:3 · 2K · 2304 × 1728",
+              "value": "2304x1728"
+            },
+            {
+              "label": "3:4 · 2K · 1728 × 2304",
+              "value": "1728x2304"
+            },
+            {
+              "label": "3:2 · 2K · 2496 × 1664",
+              "value": "2496x1664"
+            },
+            {
+              "label": "2:3 · 2K · 1664 × 2496",
+              "value": "1664x2496"
+            },
+            {
+              "label": "16:9 · 2K · 2560 × 1440",
+              "value": "2560x1440"
+            },
+            {
+              "label": "9:16 · 2K · 1440 × 2560",
+              "value": "1440x2560"
+            },
+            {
+              "label": "21:9 · 2K · 3024 × 1296",
+              "value": "3024x1296"
+            },
+            {
+              "label": "9:21 · 2K · 1296 × 3024",
+              "value": "1296x3024"
+            }
+          ],
+          "supportedSizes": [
+            "1296x3024",
+            "1440x2560",
+            "1664x2496",
+            "1728x2304",
+            "2048x2048",
+            "2304x1728",
+            "2496x1664",
+            "2560x1440",
+            "3024x1296"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "1728x2304",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "2304x1728",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "1296x3024",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "3024x1296",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "1664x2496",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "1728x2304",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "2048x2048",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "1440x2560",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "2304x1728",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "2496x1664",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "3024x1296",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "2560x1440",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "volcengine:doubao-seedream-4-5-251128",
+        "kind": "image",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seedream-4-5-251128"
+      },
+      {
+        "badge": "推荐",
+        "description": "火山方舟新一代视听生成模型，支持多模态参考与原生音轨",
+        "displayName": "Doubao Seedance 2.0",
+        "key": "volcengine:doubao-seedance-2-0-260128",
+        "kind": "video",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seedance-2-0-260128"
+      },
+      {
+        "description": "支持文生视频、图生视频与有声视频生成",
+        "displayName": "Doubao Seedance 1.5 Pro",
+        "key": "volcengine:doubao-seedance-1-5-pro-251215",
+        "kind": "video",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seedance-1-5-pro-251215"
+      },
+      {
+        "badge": "推荐",
+        "description": "面向复杂推理与长链路 Agent 任务的旗舰通用模型",
+        "displayName": "Doubao Seed 2.0 Pro",
+        "key": "volcengine:doubao-seed-2-0-pro-260215",
+        "kind": "chat",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seed-2-0-pro-260215"
+      },
+      {
+        "description": "支持文本、图像、视频与音频理解的高性价比通用模型",
+        "displayName": "Doubao Seed 2.0 Lite",
+        "key": "volcengine:doubao-seed-2-0-lite-260215",
+        "kind": "chat",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seed-2-0-lite-260215"
+      },
+      {
+        "description": "适合低延迟、高并发对话和轻量任务",
+        "displayName": "Doubao Seed 2.0 Mini",
+        "key": "volcengine:doubao-seed-2-0-mini-260215",
+        "kind": "chat",
+        "providerId": "volcengine",
+        "remoteModelId": "doubao-seed-2-0-mini-260215"
+      },
+      {
+        "description": "支持文生图与主体参考图生图的高质量图片模型",
+        "displayName": "MiniMax Image 01",
+        "imageSizeMappings": [
+          {
+            "aspectRatio": "1:1",
+            "tier": "standard",
+            "value": "1024x1024"
+          },
+          {
+            "aspectRatio": "16:9",
+            "tier": "standard",
+            "value": "1280x720"
+          },
+          {
+            "aspectRatio": "4:3",
+            "tier": "standard",
+            "value": "1152x864"
+          },
+          {
+            "aspectRatio": "3:2",
+            "tier": "standard",
+            "value": "1248x832"
+          },
+          {
+            "aspectRatio": "2:3",
+            "tier": "standard",
+            "value": "832x1248"
+          },
+          {
+            "aspectRatio": "3:4",
+            "tier": "standard",
+            "value": "864x1152"
+          },
+          {
+            "aspectRatio": "9:16",
+            "tier": "standard",
+            "value": "720x1280"
+          },
+          {
+            "aspectRatio": "21:9",
+            "tier": "standard",
+            "value": "1344x576"
+          }
+        ],
+        "imageSizing": {
+          "defaultSize": "1024x1024",
+          "options": [
+            {
+              "label": "1:1 · 标准 · 1024 × 1024",
+              "value": "1024x1024"
+            },
+            {
+              "label": "16:9 · 标准 · 1280 × 720",
+              "value": "1280x720"
+            },
+            {
+              "label": "4:3 · 标准 · 1152 × 864",
+              "value": "1152x864"
+            },
+            {
+              "label": "3:2 · 标准 · 1248 × 832",
+              "value": "1248x832"
+            },
+            {
+              "label": "2:3 · 标准 · 832 × 1248",
+              "value": "832x1248"
+            },
+            {
+              "label": "3:4 · 标准 · 864 × 1152",
+              "value": "864x1152"
+            },
+            {
+              "label": "9:16 · 标准 · 720 × 1280",
+              "value": "720x1280"
+            },
+            {
+              "label": "21:9 · 标准 · 1344 × 576",
+              "value": "1344x576"
+            }
+          ],
+          "supportedSizes": [
+            "720x1280",
+            "832x1248",
+            "864x1152",
+            "1024x1024",
+            "1152x864",
+            "1248x832",
+            "1280x720",
+            "1344x576"
+          ],
+          "uiNormalizations": [
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "auto"
+            },
+            {
+              "normalizedSize": "720x1280",
+              "requestedSize": "720x1280"
+            },
+            {
+              "normalizedSize": "832x1248",
+              "requestedSize": "832x1248"
+            },
+            {
+              "normalizedSize": "864x1152",
+              "requestedSize": "864x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "1024x1024"
+            },
+            {
+              "normalizedSize": "832x1248",
+              "requestedSize": "1024x1536"
+            },
+            {
+              "normalizedSize": "1152x864",
+              "requestedSize": "1152x864"
+            },
+            {
+              "normalizedSize": "720x1280",
+              "requestedSize": "1152x2048"
+            },
+            {
+              "normalizedSize": "1248x832",
+              "requestedSize": "1248x832"
+            },
+            {
+              "normalizedSize": "1280x720",
+              "requestedSize": "1280x720"
+            },
+            {
+              "normalizedSize": "720x1280",
+              "requestedSize": "1296x3024"
+            },
+            {
+              "normalizedSize": "1344x576",
+              "requestedSize": "1344x576"
+            },
+            {
+              "normalizedSize": "720x1280",
+              "requestedSize": "1440x2560"
+            },
+            {
+              "normalizedSize": "1248x832",
+              "requestedSize": "1536x1024"
+            },
+            {
+              "normalizedSize": "832x1248",
+              "requestedSize": "1664x2496"
+            },
+            {
+              "normalizedSize": "864x1152",
+              "requestedSize": "1728x2304"
+            },
+            {
+              "normalizedSize": "1280x720",
+              "requestedSize": "2048x1152"
+            },
+            {
+              "normalizedSize": "1024x1024",
+              "requestedSize": "2048x2048"
+            },
+            {
+              "normalizedSize": "720x1280",
+              "requestedSize": "2160x3840"
+            },
+            {
+              "normalizedSize": "1152x864",
+              "requestedSize": "2304x1728"
+            },
+            {
+              "normalizedSize": "1248x832",
+              "requestedSize": "2496x1664"
+            },
+            {
+              "normalizedSize": "1280x720",
+              "requestedSize": "2560x1440"
+            },
+            {
+              "normalizedSize": "1344x576",
+              "requestedSize": "3024x1296"
+            },
+            {
+              "normalizedSize": "1280x720",
+              "requestedSize": "3840x2160"
+            }
+          ]
+        },
+        "key": "minimax:image-01",
+        "kind": "image",
+        "providerId": "minimax",
+        "remoteModelId": "image-01"
+      },
+      {
+        "badge": "最新",
+        "description": "全模态音视频生成模型，支持多模态上下文、原生双声道与 2K 输出",
+        "displayName": "MiniMax H3",
+        "key": "minimax:MiniMax-H3",
+        "kind": "video",
+        "providerId": "minimax",
+        "remoteModelId": "MiniMax-H3"
+      },
+      {
+        "description": "支持文生视频与图生视频，强化人物动作、表情和物理表现",
+        "displayName": "MiniMax Hailuo 2.3",
+        "key": "minimax:MiniMax-Hailuo-2.3",
+        "kind": "video",
+        "providerId": "minimax",
+        "remoteModelId": "MiniMax-Hailuo-2.3"
+      },
+      {
+        "description": "面向图生视频的高效率版本",
+        "displayName": "MiniMax Hailuo 2.3 Fast",
+        "key": "minimax:MiniMax-Hailuo-2.3-Fast",
+        "kind": "video",
+        "providerId": "minimax",
+        "remoteModelId": "MiniMax-Hailuo-2.3-Fast"
+      },
+      {
+        "badge": "推荐",
+        "description": "MiniMax 最新 Agent 通用模型，支持长上下文与多模态理解",
+        "displayName": "MiniMax M3",
+        "key": "minimax:MiniMax-M3",
+        "kind": "chat",
+        "providerId": "minimax",
+        "remoteModelId": "MiniMax-M3"
+      },
+      {
+        "description": "适合编程、Agent 工作流与复杂任务的通用模型",
+        "displayName": "MiniMax M2.7",
+        "key": "minimax:MiniMax-M2.7",
+        "kind": "chat",
+        "providerId": "minimax",
+        "remoteModelId": "MiniMax-M2.7"
+      },
+      {
+        "description": "M2.7 的高吞吐低延迟版本",
+        "displayName": "MiniMax M2.7 Highspeed",
+        "key": "minimax:MiniMax-M2.7-highspeed",
+        "kind": "chat",
+        "providerId": "minimax",
+        "remoteModelId": "MiniMax-M2.7-highspeed"
+      },
+      {
+        "badge": "推荐",
+        "description": "高拟真语音合成模型，支持声音标签与多语言输出",
+        "displayName": "MiniMax Speech 2.8 HD",
+        "key": "minimax:speech-2.8-hd",
+        "kind": "audio",
+        "providerId": "minimax",
+        "remoteModelId": "speech-2.8-hd"
+      },
+      {
+        "description": "兼顾自然度、速度与成本的实时语音合成模型",
+        "displayName": "MiniMax Speech 2.8 Turbo",
+        "key": "minimax:speech-2.8-turbo",
+        "kind": "audio",
+        "providerId": "minimax",
+        "remoteModelId": "speech-2.8-turbo"
+      }
+    ],
+    "providers": [
+      {
+        "adapterId": "openai",
+        "builtinModelKeys": [
+          "openai:gpt-image-2.5-flare",
+          "openai:gpt-image-2.5-flare-2026-09-08",
+          "openai:gpt-image-2.5-sunburst",
+          "openai:gpt-image-2.5-sunburst-2026-09-08",
+          "openai:gpt-image-2",
+          "openai:gpt-image-1.5",
+          "openai:gpt-image-1",
+          "openai:gpt-5.6-sol",
+          "openai:gpt-5.6-terra",
+          "openai:gpt-5.6-luna",
+          "openai:gpt-5.5",
+          "openai:gpt-5.4",
+          "openai:gpt-5.4-mini",
+          "openai:gpt-5.4-nano",
+          "openai:gpt-4.1",
+          "openai:gpt-4.1-mini",
+          "openai:gpt-4o-mini"
+        ],
+        "catalogProviderId": "openai",
+        "kindsWithBuiltinModels": [
+          "image",
+          "chat"
+        ]
+      },
+      {
+        "adapterId": "openai-sub2api",
+        "builtinModelKeys": [
+          "openai-sub2api:gpt-image-2.5-flare",
+          "openai-sub2api:gpt-image-2.5-flare-2026-09-08",
+          "openai-sub2api:gpt-image-2.5-sunburst",
+          "openai-sub2api:gpt-image-2.5-sunburst-2026-09-08",
+          "openai-sub2api:gpt-image-2",
+          "openai-sub2api:gpt-image-1.5",
+          "openai-sub2api:gpt-image-1",
+          "openai-sub2api:gpt-5.6-sol",
+          "openai-sub2api:gpt-5.6-terra",
+          "openai-sub2api:gpt-5.6-luna",
+          "openai-sub2api:gpt-5.5",
+          "openai-sub2api:gpt-5.4",
+          "openai-sub2api:gpt-5.4-mini",
+          "openai-sub2api:gpt-5.4-nano",
+          "openai-sub2api:gpt-4.1",
+          "openai-sub2api:gpt-4.1-mini",
+          "openai-sub2api:gpt-4o-mini"
+        ],
+        "catalogProviderId": "openai-sub2api",
+        "kindsWithBuiltinModels": [
+          "image",
+          "chat"
+        ]
+      },
+      {
+        "adapterId": "apimart",
+        "builtinModelKeys": [],
+        "catalogProviderId": "apimart",
+        "kindsWithBuiltinModels": []
+      },
+      {
+        "adapterId": "volcengine",
+        "builtinModelKeys": [
+          "volcengine:doubao-seedream-5-0-260128",
+          "volcengine:doubao-seedream-5-0-lite-260128",
+          "volcengine:doubao-seedream-4-5-251128",
+          "volcengine:doubao-seedance-2-0-260128",
+          "volcengine:doubao-seedance-1-5-pro-251215",
+          "volcengine:doubao-seed-2-0-pro-260215",
+          "volcengine:doubao-seed-2-0-lite-260215",
+          "volcengine:doubao-seed-2-0-mini-260215"
+        ],
+        "catalogProviderId": "volcengine",
+        "kindsWithBuiltinModels": [
+          "image",
+          "video",
+          "chat"
+        ]
+      },
+      {
+        "adapterId": "minimax",
+        "builtinModelKeys": [
+          "minimax:image-01",
+          "minimax:MiniMax-H3",
+          "minimax:MiniMax-Hailuo-2.3",
+          "minimax:MiniMax-Hailuo-2.3-Fast",
+          "minimax:MiniMax-M3",
+          "minimax:MiniMax-M2.7",
+          "minimax:MiniMax-M2.7-highspeed",
+          "minimax:speech-2.8-hd",
+          "minimax:speech-2.8-turbo"
+        ],
+        "catalogProviderId": "minimax",
+        "kindsWithBuiltinModels": [
+          "image",
+          "video",
+          "chat",
+          "audio"
+        ]
+      }
+    ],
+    "unknownImageSizing": {
+      "defaultSize": "1024x1024",
+      "options": [
+        {
+          "label": "1:1 · 标准 · 1024 × 1024",
+          "value": "1024x1024"
+        }
+      ],
+      "supportedSizes": [
+        "1024x1024"
+      ],
+      "uiNormalizations": [
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "auto"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "720x1280"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "832x1248"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "864x1152"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1024x1024"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1024x1536"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1152x864"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1152x2048"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1248x832"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1280x720"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1296x3024"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1344x576"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1440x2560"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1536x1024"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1664x2496"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "1728x2304"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "2048x1152"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "2048x2048"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "2160x3840"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "2304x1728"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "2496x1664"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "2560x1440"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "3024x1296"
+        },
+        {
+          "normalizedSize": "1024x1024",
+          "requestedSize": "3840x2160"
+        }
+      ]
+    }
+  },
+  "payloadSha256": "550bae9209e6676e124ac32b367f74188cb9e1e22eb64311d4655b3422ebb742",
+  "provenance": {
+    "generatorPath": "scripts/migration/generate-model-catalog.mjs",
+    "generatorSha256": "20514bcbb2570688f4f63a8fec8a66d791599d3a227c320c0f35bdf98b30938f",
+    "projectionVersion": 1,
+    "sourceBlobOid": "9dee814846a3984a7cc176f9474d5d1d972f9d84",
+    "sourceCommit": "19d17618d200ba80280f8650e935fc2a72c3f41e",
+    "sourcePath": "src/shared/domain/models.ts",
+    "sourceSha256": "728b925c611b3d56354b2f02f8ceafa505e54853a85e90a33218adacd1b62304",
+    "toolchain": {
+      "node": "22.23.2",
+      "typescript": "7.0.2",
+      "vite": "8.2.1"
+    }
+  },
+  "schemaVersion": 1
+}

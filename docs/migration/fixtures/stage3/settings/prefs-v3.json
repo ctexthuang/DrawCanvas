@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 3,
+  "theme": "system",
+  "accentColor": "#7c5cff",
+  "storageDirectory": "/tmp/drawcanvas-synthetic-stage3/data",
+  "favoriteImageIds": [
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "synthetic": true,
+  "document": "sourceBundle/project.drawcanvas",
+  "calls": [
+    {
+      "id": "valid-new-edge",
+      "from": "synthetic-prompt",
+      "to": "synthetic-generator",
+      "expectedOk": true
+    },
+    {
+      "id": "self",
+      "from": "synthetic-image",
+      "to": "synthetic-image",
+      "expectedOk": false,
+      "nativeReason": "SELF"
+    },
+    {
+      "id": "missing-node",
+      "from": "synthetic-prompt",
+      "to": "synthetic-missing",
+      "expectedOk": false,
+      "nativeReason": "NODE_MISSING"
+    },
+    {
+      "id": "type-not-allowed",
+      "from": "synthetic-note",
+      "to": "synthetic-prompt",
+      "expectedOk": false,
+      "nativeReason": "TYPE_NOT_ALLOWED"
+    },
+    {
+      "id": "duplicate-edge",
+      "from": "synthetic-chat",
+      "to": "synthetic-prompt",
+      "expectedOk": false,
+      "nativeReason": "DUPLICATE_EDGE"
+    },
+    {
+      "id": "cycle",
+      "from": "synthetic-compositor",
+      "to": "synthetic-image",
+      "expectedOk": false,
+      "nativeReason": "CYCLE"
+    },
+    {
+      "id": "image-not-ready",
+      "from": "synthetic-image",
+      "to": "synthetic-generator",
+      "clearImageSource": true,
+      "expectedOk": false,
+      "nativeReason": "IMAGE_NOT_READY"
+    },
+    {
+      "id": "layer-split-one-input",
+      "from": "synthetic-image-other",
+      "to": "synthetic-layer-split",
+      "addOtherImage": true,
+      "expectedOk": false,
+      "nativeReason": "LAYER_SPLIT_HAS_SOURCE"
+    }
+  ]
+}

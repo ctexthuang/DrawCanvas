@@ -1,0 +1,337 @@
+{
+  "version": 1,
+  "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "name": "SYNTHETIC 12 types — no user data",
+  "nodes": [
+    {
+      "id": "synthetic-prompt",
+      "type": "prompt",
+      "title": "SYNTHETIC prompt",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": -20.5,
+      "y": 10.25,
+      "width": 272,
+      "height": 199,
+      "color": "#23c8ff"
+    },
+    {
+      "id": "synthetic-storyboard",
+      "type": "storyboard",
+      "title": "SYNTHETIC storyboard",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 499.5,
+      "y": 10.25,
+      "width": 360,
+      "height": 500,
+      "color": "#23c8ff",
+      "storyboardShotCount": 2,
+      "storyboardShots": [
+        {
+          "id": "synthetic-shot-1",
+          "index": 1,
+          "title": "SYNTHETIC shot 1",
+          "prompt": "合成镜头一",
+          "durationSeconds": 5,
+          "syntheticShotExtra": {
+            "retain": "shot"
+          }
+        },
+        {
+          "id": "synthetic-shot-2",
+          "index": 2,
+          "title": "SYNTHETIC shot 2",
+          "prompt": "合成镜头二",
+          "durationSeconds": 10
+        }
+      ]
+    },
+    {
+      "id": "synthetic-shot-list",
+      "type": "shot-list",
+      "title": "SYNTHETIC shot-list",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 1019.5,
+      "y": 10.25,
+      "width": 380,
+      "height": 500,
+      "color": "#23c8ff",
+      "storyboardShots": [
+        {
+          "id": "synthetic-shot-1",
+          "index": 1,
+          "title": "SYNTHETIC shot 1",
+          "prompt": "合成镜头一",
+          "durationSeconds": 5,
+          "syntheticShotExtra": {
+            "retain": "shot"
+          }
+        },
+        {
+          "id": "synthetic-shot-2",
+          "index": 2,
+          "title": "SYNTHETIC shot 2",
+          "prompt": "合成镜头二",
+          "durationSeconds": 10
+        }
+      ]
+    },
+    {
+      "id": "synthetic-generator",
+      "type": "generator",
+      "title": "SYNTHETIC generator",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 1539.5,
+      "y": 10.25,
+      "width": 272,
+      "height": 282,
+      "color": "#23c8ff",
+      "modelKey": "fixture-relay:gpt-image-2",
+      "imageSize": "1024x1024",
+      "generationCount": 4,
+      "generationStatus": "queued",
+      "generationStartedAt": "2026-01-01T00:00:00.000Z",
+      "generationCompletedAt": "2026-01-01T00:00:01.000Z",
+      "generationError": "",
+      "generationBatchId": "55555555-5555-4555-8555-555555555555",
+      "generationBatchIndex": 3
+    },
+    {
+      "id": "synthetic-compositor",
+      "type": "compositor",
+      "title": "SYNTHETIC compositor",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": -20.5,
+      "y": 630.25,
+      "width": 292,
+      "height": 370,
+      "color": "#23c8ff",
+      "imageFileNames": [
+        "11111111-1111-4111-8111-111111111111.png",
+        "11111111-1111-4111-8111-111111111111.png",
+        "22222222-2222-4222-8222-222222222222.png"
+      ],
+      "generationStatus": "generating"
+    },
+    {
+      "id": "synthetic-image",
+      "type": "image",
+      "title": "SYNTHETIC image",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 499.5,
+      "y": 630.25,
+      "width": 292,
+      "height": 293,
+      "color": "#23c8ff",
+      "imageFileName": "11111111-1111-4111-8111-111111111111.png",
+      "generationStatus": "succeeded",
+      "syntheticNodeExtra": {
+        "retain": [
+          1,
+          true,
+          "合成"
+        ]
+      }
+    },
+    {
+      "id": "synthetic-layer-split",
+      "type": "layer-split",
+      "title": "SYNTHETIC layer-split",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 1019.5,
+      "y": 630.25,
+      "width": 430,
+      "height": 580,
+      "color": "#23c8ff",
+      "imageLayerSourceFileName": "11111111-1111-4111-8111-111111111111.png",
+      "imageLayerSourceWidth": 32,
+      "imageLayerSourceHeight": 32,
+      "imageLayerError": "",
+      "imageLayers": [
+        {
+          "id": "synthetic-layer-1",
+          "name": "SYNTHETIC layer",
+          "kind": "photo",
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 16,
+            "height": 16,
+            "syntheticBoundsExtra": {
+              "retain": "bounds"
+            }
+          },
+          "confidence": 0.95,
+          "reason": "synthetic only",
+          "syntheticSliceExtra": {
+            "retain": "slice"
+          }
+        }
+      ]
+    },
+    {
+      "id": "synthetic-reference-folder",
+      "type": "reference-folder",
+      "title": "SYNTHETIC reference-folder",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 1539.5,
+      "y": 630.25,
+      "width": 328,
+      "height": 372,
+      "color": "#23c8ff",
+      "imageFileNames": [
+        "11111111-1111-4111-8111-111111111111.png",
+        "22222222-2222-4222-8222-222222222222.png"
+      ],
+      "collapsed": true
+    },
+    {
+      "id": "synthetic-note",
+      "type": "note",
+      "title": "SYNTHETIC note",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": -20.5,
+      "y": 1250.25,
+      "width": 900,
+      "height": 900,
+      "color": "#23c8ff",
+      "workflowStatus": "running",
+      "workflowError": "Synthetic pre-existing failure; do not parse as a code"
+    },
+    {
+      "id": "synthetic-chat",
+      "type": "chat",
+      "title": "SYNTHETIC chat",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 499.5,
+      "y": 1250.25,
+      "width": 272,
+      "height": 400,
+      "color": "#23c8ff",
+      "chatMessages": [
+        {
+          "id": "synthetic-message-user",
+          "role": "user",
+          "content": "合成输入",
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "syntheticChatExtra": {
+            "retain": "chat"
+          }
+        },
+        {
+          "id": "synthetic-message-assistant",
+          "role": "assistant",
+          "content": "合成回应",
+          "createdAt": "2026-01-01T00:00:01.000Z"
+        }
+      ]
+    },
+    {
+      "id": "synthetic-video",
+      "type": "video",
+      "title": "SYNTHETIC video",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 1019.5,
+      "y": 1250.25,
+      "width": 310,
+      "height": 438,
+      "color": "#23c8ff",
+      "videoFileName": "33333333-3333-4333-8333-333333333333.mp4",
+      "videoPromptId": "synthetic-video-prompt",
+      "videoDuration": 15,
+      "videoResolution": "720P",
+      "videoRatio": "16:9",
+      "modelKey": "fixture-minimax:MiniMax-H3"
+    },
+    {
+      "id": "synthetic-audio",
+      "type": "audio",
+      "title": "SYNTHETIC audio",
+      "subtitle": "合成兼容样例 · 😀 · é",
+      "x": 1539.5,
+      "y": 1250.25,
+      "width": 310,
+      "height": 370,
+      "color": "#23c8ff",
+      "audioFileName": "44444444-4444-4444-8444-444444444444.wav",
+      "audioVoiceId": "female-shaonv",
+      "audioSpeed": 0.75,
+      "audioPitch": -10,
+      "audioEmotion": "calm",
+      "modelKey": "fixture-minimax:speech-2.8-hd"
+    }
+  ],
+  "connections": [
+    {
+      "id": "synthetic-edge-1",
+      "from": "synthetic-chat",
+      "to": "synthetic-prompt",
+      "syntheticConnectionExtra": {
+        "retain": "connection"
+      }
+    },
+    {
+      "id": "synthetic-edge-2",
+      "from": "synthetic-prompt",
+      "to": "synthetic-storyboard"
+    },
+    {
+      "id": "synthetic-edge-3",
+      "from": "synthetic-storyboard",
+      "to": "synthetic-shot-list"
+    },
+    {
+      "id": "synthetic-edge-4",
+      "from": "synthetic-shot-list",
+      "to": "synthetic-generator"
+    },
+    {
+      "id": "synthetic-edge-5",
+      "from": "synthetic-generator",
+      "to": "synthetic-image"
+    },
+    {
+      "id": "synthetic-edge-6",
+      "from": "synthetic-image",
+      "to": "synthetic-compositor"
+    },
+    {
+      "id": "synthetic-edge-7",
+      "from": "synthetic-image",
+      "to": "synthetic-layer-split"
+    },
+    {
+      "id": "synthetic-edge-8",
+      "from": "synthetic-image",
+      "to": "synthetic-reference-folder"
+    },
+    {
+      "id": "synthetic-edge-9",
+      "from": "synthetic-reference-folder",
+      "to": "synthetic-video"
+    },
+    {
+      "id": "synthetic-edge-10",
+      "from": "synthetic-shot-list",
+      "to": "synthetic-audio"
+    }
+  ],
+  "viewport": {
+    "x": 80,
+    "y": 70,
+    "zoom": 8,
+    "syntheticViewportExtra": {
+      "retain": "viewport"
+    }
+  },
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "syntheticDocumentExtra": {
+    "synthetic": true,
+    "retain": {
+      "top": [
+        1,
+        2,
+        3
+      ]
+    }
+  }
+}

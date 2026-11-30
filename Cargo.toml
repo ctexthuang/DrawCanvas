@@ -1,0 +1,32 @@
+[workspace]
+members = ["crates/drawcanvas-core", "crates/drawcanvas-app"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "LicenseRef-Proprietary"
+repository = "https://github.com/ctexthuang/DrawCanvas"
+
+[workspace.dependencies]
+drawcanvas-core = { path = "crates/drawcanvas-core" }
+ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "927fe68a18e7f3da1ee59d7db631f488ce6ba2ee", version = "=0.3.0", default-features = false, features = ["fonts", "runtime_shaders"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde_json_canonicalizer = "=0.4.1"
+sha2 = "=0.10.9"
+uuid = { version = "=1.29.3", default-features = false, features = ["std", "v4"] }
+
+[patch.crates-io]
+gpui-pre-macos = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "927fe68a18e7f3da1ee59d7db631f488ce6ba2ee", package = "gpui-pre-macos", version = "=0.3.14" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
