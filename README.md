@@ -46,6 +46,10 @@ pnpm make
 5. 严格验证 macOS `.app` 的 ad-hoc 签名，并为全部安装包生成 `SHA256SUMS.txt`。
 6. 创建或更新同名 GitHub Release，写入增量提交记录并上传全部安装包与校验文件。
 
+macOS runner 会先从 Electron 官方 GitHub Release 下载已安装 npm 包对应的精确版本，并使用该包内的 SHA-256 校验表验证 ZIP，再通过 `DRAW_CANVAS_ELECTRON_ZIP_DIR` 交给 Forge。下载遇到 `618 (jwt:expired)`、临时服务器错误或网络超时时，最多尝试 3 次，每次重新请求带独立缓存参数的原始下载地址；不复用过期签名地址、不关闭 HTTPS 校验，也不改用第三方镜像。损坏或校验失败的文件不会进入打包流程。
+
+下载回归测试：`node scripts/electron-download-regression.mjs`，使用模拟下载验证重试、校验失败、清理、Forge 配置及两个 macOS 架构的工作流接线，不会下载真实 Electron 文件。
+
 首次发布示例：
 
 ```bash
