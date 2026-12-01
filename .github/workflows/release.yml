@@ -44,6 +44,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --config.blockExoticSubdeps=false
 
+      - name: Verify Electron download helper
+        run: node scripts/electron-download-regression.mjs
+
+      - name: Prepare verified Electron ZIP
+        run: node .github/scripts/prepare-electron-zip.mjs "${{ matrix.arch }}"
+
       - name: Sync package version from tag
         run: node .github/scripts/set-release-version.mjs "${{ github.ref_name }}"
 
