@@ -12,6 +12,8 @@ import type {
   GeneratedArtwork,
   GeneratedVideoAsset,
   ImageGenerationSize,
+  ImportedVideoAsset,
+  ImportVideosRequest,
   LoadedGeneratedImage,
   ProviderConfig,
   ProviderConnectionStatus,
@@ -65,6 +67,8 @@ import {
 } from '../infrastructure/app-data-layout'
 import { JsonFileStore, readJsonFile, writeJsonFile } from '../infrastructure/json-store'
 import type { GeneratedImageMediaType } from '../infrastructure/image-generation-client'
+import { downloadRemoteVideo, VideoImportError } from '../infrastructure/remote-video-client'
+import { isImportVideosRequest, isStoredVideoFileName, MAX_IMPORTED_VIDEO_BYTES, MAX_VIDEO_IMPORT_TOTAL_BYTES } from '../../shared/domain/video-analysis'
 
 const MAX_STORED_IMAGE_BYTES = 25 * 1024 * 1024
 const MAX_REFERENCE_IMAGE_BYTES = 45 * 1024 * 1024
@@ -523,6 +527,7 @@ export class AppState {
           remoteModelId: request.remoteModelId,
           displayName: request.displayName,
           kind: request.kind,
+          ...(request.capabilityModelId ? { capabilityModelId: request.capabilityModelId } : {}),
           description: '手动添加的模型',
           source: 'manual',
           enabled: true,
@@ -540,7 +545,7 @@ export class AppState {
         const current = this.normalizeModelConfig(value)
         if (!current.models.some((model) => model.key === request.key)) throw new Error('Model not found')
         const models = current.models.map((model) => model.key === request.key
-          ? { ...model, displayName: request.displayName, kind: request.kind }
+          ? { ...model, displayName: request.displayName, kind: request.kind, ...(request.capabilityModelId !== undefined ? { capabilityModelId: request.capabilityModelId ?? undefined } : {}) }
           : model)
         return { ...current, models, modelRoutes: normalizeModelRoutes(current.modelRoutes, models) }
       })
@@ -987,13 +992,70 @@ export class AppState {
 
   async resolveStoredVideoPath(fileName: string): Promise<string> {
     return this.withStorageOperation(async () => {
-      if (!isGeneratedVideoFileName(fileName)) throw new Error('Invalid generated video file name')
+      if (!isStoredVideoFileName(fileName)) throw new Error('Invalid stored video file name')
       const videoPath = join(this.paths.videosDirectory, fileName)
       const fileStats = await stat(videoPath)
       if (!fileStats.isFile() || fileStats.size === 0 || fileStats.size > MAX_STORED_VIDEO_BYTES) {
         throw new Error('Generated video is invalid or too large')
       }
       return videoPath
+    })
+  }
+
+  async loadStoredVideo(fileName: string): Promise<Uint8Array> {
+    return this.withStorageOperation(async () => {
+      if (!isStoredVideoFileName(fileName)) throw new Error('Invalid stored video file name')
+      const path = join(this.paths.videosDirectory, fileName)
+      const info = await stat(path)
+      if (!info.isFile() || info.size < 16 || info.size > MAX_IMPORTED_VIDEO_BYTES) throw new VideoImportError('视频无效或超过 100 MB')
+      const bytes = await readFile(path)
+      if (bytes.byteLength > MAX_IMPORTED_VIDEO_BYTES) throw new VideoImportError('视频超过 100 MB')
+      return bytes
+    })
+  }
+
+  async importVideos(request: ImportVideosRequest): Promise<ReadonlyArray<ImportedVideoAsset>> {
+    return this.withStorageOperation(async () => {
+      if (!isImportVideosRequest(request)) throw new VideoImportError('视频导入参数无效，每次最多 5 个视频')
+      const imported: ImportedVideoAsset[] = []
+      const writtenPaths: string[] = []
+      let total = 0
+      const store = async (bytes: Uint8Array, name: string): Promise<void> => {
+        total += bytes.byteLength
+        if (bytes.byteLength < 16 || bytes.byteLength > MAX_IMPORTED_VIDEO_BYTES || total > MAX_VIDEO_IMPORT_TOTAL_BYTES) {
+          throw new VideoImportError('视频不能为空，单个不超过 100 MB，本次总大小不超过 200 MB')
+        }
+        const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        const isWebm = data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) && data.subarray(0, 4096).includes(Buffer.from('webm'))
+        const isMp4 = data.toString('ascii', 4, 8) === 'ftyp'
+        if (!isWebm && !isMp4) throw new VideoImportError('仅支持有效的 MP4、M4V、MOV 或 WEBM 视频文件')
+        const id = randomUUID()
+        const extension = isWebm ? 'webm' : /\.mov$/i.test(name) || data.toString('ascii', 8, 12) === 'qt  ' ? 'mov' : 'mp4'
+        const videoFileName = `${id}.${extension}`
+        const path = join(this.paths.videosDirectory, videoFileName)
+        await writeFile(path, bytes, { flag: 'wx' })
+        writtenPaths.push(path)
+        imported.push({ id, title: basename(name).replace(/\.[^.]+$/, '').slice(0, 200) || '视频素材', videoFileName })
+      }
+      try {
+        for (const path of request.paths) {
+          if (!isAbsolute(path)) throw new VideoImportError('本地视频路径无效')
+          const info = await stat(path)
+          if (!info.isFile() || info.size > MAX_IMPORTED_VIDEO_BYTES || total + info.size > MAX_VIDEO_IMPORT_TOTAL_BYTES) {
+            throw new VideoImportError('视频无效或超过单个 100 MB / 本次 200 MB 限制')
+          }
+          await store(await readFile(path), basename(path))
+        }
+        for (const video of request.videos) await store(video.bytes, video.name)
+        for (const url of request.remoteUrls) {
+          const video = await downloadRemoteVideo(url, MAX_VIDEO_IMPORT_TOTAL_BYTES - total)
+          await store(video.bytes, video.name)
+        }
+        return imported
+      } catch (error) {
+        await Promise.all(writtenPaths.map((path) => unlink(path).catch(() => undefined)))
+        throw error
+      }
     })
   }
 
@@ -2038,7 +2100,12 @@ function normalizeConfiguredModels(
     if (item.key !== createProviderModelKey(item.providerId, item.remoteModelId)) continue
     if (!isBoundedString(item.displayName, 200) || !isModelKind(item.kind)) continue
     if (item.source !== 'builtin' && item.source !== 'discovered' && item.source !== 'manual') continue
-    const builtin = findBuiltinModelByKey(item.key, provider.adapterId ?? legacyProviderAdapter(provider.id))
+    const adapterId = provider.adapterId ?? legacyProviderAdapter(provider.id)
+    const capabilityModelId = adapterId === 'volcengine' && isBoundedString(item.capabilityModelId, 200) && findBuiltinModelByKey(`volcengine:${item.capabilityModelId}`, adapterId)?.kind === item.kind
+      ? item.capabilityModelId
+      : undefined
+    const builtin = findBuiltinModelByKey(capabilityModelId ? `volcengine:${capabilityModelId}` : item.key, adapterId)
+    const badge = adapterId === 'volcengine' ? builtin?.badge : typeof item.badge === 'string' ? item.badge.slice(0, 50) : undefined
     keys.add(item.key)
     models.push({
       ...(builtin ?? {}),
@@ -2047,8 +2114,9 @@ function normalizeConfiguredModels(
       remoteModelId: item.remoteModelId,
       displayName: item.displayName,
       kind: item.kind,
+      ...(capabilityModelId ? { capabilityModelId } : {}),
       description: typeof item.description === 'string' ? item.description.slice(0, 500) : '',
-      ...(typeof item.badge === 'string' && item.badge ? { badge: item.badge.slice(0, 50) } : {}),
+      ...(badge ? { badge } : {}),
       source: item.source,
       enabled: item.enabled === true,
       available: item.available === true,

@@ -4,11 +4,15 @@ import type {
   ModelKind,
   ModelRoutes,
   ProviderAdapterId,
+  VideoGenerationRatio,
+  VideoGenerationResolution,
 } from '../domain/models'
 
-export type { ImageGenerationSize } from '../domain/models'
+export type { ImageGenerationSize, VideoGenerationRatio, VideoGenerationResolution } from '../domain/models'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
+
+export type OpenArkConsoleRequest = Readonly<{ page: 'api-key' | 'models' }>
 
 export type DesktopErrorCode =
   | 'CANCELLED'
@@ -117,6 +121,7 @@ export type UpdateProviderRequest = Readonly<{
 
 export type TestProviderRequest = Readonly<{
   id: string
+  modelKey?: string
 }>
 
 export type DiscoverProviderModelsRequest = Readonly<{ id: string }>
@@ -167,12 +172,14 @@ export type AddProviderModelRequest = Readonly<{
   remoteModelId: string
   displayName: string
   kind: ModelKind
+  capabilityModelId?: string
 }>
 
 export type UpdateProviderModelRequest = Readonly<{
   key: string
   displayName: string
   kind: ModelKind
+  capabilityModelId?: string | null
 }>
 
 export type SetProviderModelEnabledRequest = Readonly<{
@@ -182,12 +189,10 @@ export type SetProviderModelEnabledRequest = Readonly<{
 
 export type RemoveProviderModelRequest = Readonly<{ key: string }>
 
-export type CanvasNodeType = 'prompt' | 'storyboard' | 'shot-list' | 'generator' | 'compositor' | 'image' | 'layer-split' | 'reference-folder' | 'note' | 'chat' | 'video' | 'audio'
+export type CanvasNodeType = 'prompt' | 'storyboard' | 'shot-list' | 'generator' | 'compositor' | 'image' | 'layer-split' | 'reference-folder' | 'note' | 'chat' | 'video' | 'video-reference' | 'audio'
 export type CanvasGenerationStatus = 'queued' | 'generating' | 'succeeded' | 'failed'
 export type CanvasWorkflowStatus = 'idle' | 'running' | 'succeeded' | 'failed' | 'skipped'
 export type ImageGenerationCount = 1 | 2 | 3 | 4
-export type VideoGenerationResolution = '720P' | '768P' | '1080P' | '2K'
-export type VideoGenerationRatio = '16:9' | '9:16' | '1:1' | 'adaptive'
 
 export type ImageLayerKind =
   | 'icon'
@@ -264,6 +269,7 @@ export type CanvasNodeData = Readonly<{
   storyboardShotCount?: number
   storyboardShots?: ReadonlyArray<StoryboardShot>
   videoFileName?: string
+  videoAnalysisPrompt?: string
   videoPromptId?: string
   videoDuration?: number
   videoResolution?: VideoGenerationResolution
@@ -392,6 +398,32 @@ export type GeneratedChatReply = Readonly<{
   modelKey: string
   modelName: string
 }>
+
+export type VideoAnalysisFrame = Readonly<{
+  timestamp: number
+  bytes: Uint8Array
+}>
+
+export type AnalyzeVideoRequest = Readonly<{
+  videoFileName: string
+  duration: number
+  frames: ReadonlyArray<VideoAnalysisFrame>
+  modelKey?: string
+}>
+
+export type ImportedVideoAsset = Readonly<{
+  id: string
+  title: string
+  videoFileName: string
+}>
+
+export type ImportVideosRequest = Readonly<{
+  paths: ReadonlyArray<string>
+  videos: ReadonlyArray<Readonly<{ name: string; bytes: Uint8Array }>>
+  remoteUrls: ReadonlyArray<string>
+}>
+
+export type LoadStoredVideoRequest = Readonly<{ fileName: string }>
 
 export type GenerateStoryboardRequest = Readonly<{
   theme: string
@@ -595,6 +627,7 @@ export type DesktopApi = Readonly<{
     openLatestRelease: () => Promise<DesktopResult<null>>
   }>
   models: Readonly<{
+    openArkConsole: (request: OpenArkConsoleRequest) => Promise<DesktopResult<null>>
     createProvider: (request: CreateProviderRequest) => Promise<DesktopResult<AppSettings>>
     updateProvider: (request: UpdateProviderRequest) => Promise<DesktopResult<AppSettings>>
     removeProvider: (request: RemoveProviderRequest) => Promise<DesktopResult<AppSettings>>
@@ -624,6 +657,8 @@ export type DesktopApi = Readonly<{
   library: Readonly<{
     load: () => Promise<DesktopResult<ReadonlyArray<GeneratedArtwork>>>
     importImages: () => Promise<DesktopResult<ReadonlyArray<GeneratedArtwork>>>
+    importVideos: () => Promise<DesktopResult<ReadonlyArray<ImportedVideoAsset>>>
+    loadVideo: (request: LoadStoredVideoRequest) => Promise<DesktopResult<Uint8Array>>
     importPastedImages: (
       request: ImportPastedImagesRequest,
     ) => Promise<DesktopResult<ImportPastedImagesResult>>
@@ -639,6 +674,7 @@ export type DesktopApi = Readonly<{
   generation: Readonly<{
     generateImage: (request: GenerateImageRequest) => Promise<DesktopResult<GeneratedImageResult>>
     analyzeImageLayers: (request: AnalyzeImageLayersRequest) => Promise<DesktopResult<AnalyzedImageLayers>>
+    analyzeVideo: (request: AnalyzeVideoRequest) => Promise<DesktopResult<GeneratedChatReply>>
     generateVideo: (request: GenerateVideoRequest) => Promise<DesktopResult<GeneratedVideoResult>>
     generateAudio: (request: GenerateAudioRequest) => Promise<DesktopResult<GeneratedAudioResult>>
     optimizePrompt: (request: OptimizePromptRequest) => Promise<DesktopResult<OptimizedPromptResult>>

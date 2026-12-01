@@ -36,6 +36,7 @@ const defaultWidths: Readonly<Record<CanvasNodeType, number>> = {
   note: 272,
   chat: 272,
   video: 310,
+  'video-reference': 340,
   audio: 310,
 }
 
@@ -51,6 +52,7 @@ const defaultHeights: Readonly<Record<CanvasNodeType, number>> = {
   note: 162,
   chat: 400,
   video: 438,
+  'video-reference': 370,
   audio: 370,
 }
 
@@ -66,6 +68,7 @@ const allowedTargets: Readonly<Record<CanvasNodeType, ReadonlySet<CanvasNodeType
   note: new Set(),
   chat: new Set(['prompt', 'generator', 'audio', 'storyboard']),
   video: new Set(['image']),
+  'video-reference': new Set(['prompt']),
   audio: new Set(),
 }
 

@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AddProviderModelRequest,
   AnalyzeImageLayersRequest,
+  AnalyzeVideoRequest,
   CanvasDocument,
   CheckForUpdatesRequest,
   ClearProviderApiKeyRequest,
@@ -21,9 +22,12 @@ import type {
   GeneratedArtwork,
   ImportDroppedImagesRequest,
   ImportPastedImagesRequest,
+  ImportVideosRequest,
+  LoadStoredVideoRequest,
   LoadGeneratedImageRequest,
   LoadRecentCanvasProjectRequest,
   OptimizePromptRequest,
+  OpenArkConsoleRequest,
   RemoveGeneratedVideoRequest,
   RemoveGeneratedAudioRequest,
   RemoveHistoryArtworkRequest,
@@ -41,6 +45,7 @@ import type {
   UpdateSettingsRequest,
   WriteCanvasClipboardMarkerRequest,
 } from '../shared/contracts/desktop'
+import { MAX_IMPORTED_VIDEO_BYTES, MAX_VIDEO_IMPORT_COUNT, MAX_VIDEO_IMPORT_TOTAL_BYTES } from '../shared/domain/video-analysis'
 import {
   CANVAS_IPC_CHANNELS,
   GENERATION_IPC_CHANNELS,
@@ -56,6 +61,9 @@ type FileDropDesktopApi = DesktopApi & Readonly<{
     importDroppedImages: (
       files: ReadonlyArray<File>,
     ) => ReturnType<DesktopApi['library']['importImages']>
+    importDroppedVideos: (
+      files: ReadonlyArray<File>, remoteUrls: ReadonlyArray<string>,
+    ) => ReturnType<DesktopApi['library']['importVideos']>
   }>
 }>
 
@@ -69,6 +77,7 @@ const desktopApi: FileDropDesktopApi = {
     update: (request: UpdateSettingsRequest) => ipcRenderer.invoke('settings:update', request),
   },
   models: {
+    openArkConsole: (request: OpenArkConsoleRequest) => ipcRenderer.invoke(MODEL_IPC_CHANNELS.openArkConsole, request),
     createProvider: (request: CreateProviderRequest) =>
       ipcRenderer.invoke(MODEL_IPC_CHANNELS.createProvider, request),
     updateProvider: (request: UpdateProviderRequest) =>
@@ -107,6 +116,33 @@ const desktopApi: FileDropDesktopApi = {
   library: {
     load: () => ipcRenderer.invoke(LIBRARY_IPC_CHANNELS.load),
     importImages: () => ipcRenderer.invoke(LIBRARY_IPC_CHANNELS.importImages),
+    importVideos: () => ipcRenderer.invoke(LIBRARY_IPC_CHANNELS.importVideos),
+    loadVideo: (request: LoadStoredVideoRequest) => ipcRenderer.invoke(LIBRARY_IPC_CHANNELS.loadVideo, request),
+    importDroppedVideos: async (files, remoteUrls) => {
+      if (files.length + remoteUrls.length < 1 || files.length + remoteUrls.length > MAX_VIDEO_IMPORT_COUNT) {
+        return { ok: false, error: { code: 'INVALID_INPUT', message: '每次最多导入 5 个视频' } }
+      }
+      const paths: string[] = []
+      const videos: Array<ImportVideosRequest['videos'][number]> = []
+      let totalBytes = 0
+      try {
+        for (const file of files) {
+          if (file.size === 0 || file.size > MAX_IMPORTED_VIDEO_BYTES) {
+            return { ok: false, error: { code: 'INVALID_FILE', message: '视频不能为空，且单个不能超过 100 MB' } }
+          }
+          totalBytes += file.size
+          if (totalBytes > MAX_VIDEO_IMPORT_TOTAL_BYTES) {
+            return { ok: false, error: { code: 'INVALID_FILE', message: '本次视频总大小不能超过 200 MB' } }
+          }
+          const path = webUtils.getPathForFile(file)
+          if (path) paths.push(path)
+          else videos.push({ name: file.name || 'video.mp4', bytes: new Uint8Array(await file.arrayBuffer()) })
+        }
+        return ipcRenderer.invoke(LIBRARY_IPC_CHANNELS.importDroppedVideos, { paths, videos, remoteUrls } satisfies ImportVideosRequest)
+      } catch {
+        return { ok: false, error: { code: 'INVALID_FILE', message: '无法读取拖入的视频，请将文件保存到本地后重试' } }
+      }
+    },
     importDroppedImages: async (files: ReadonlyArray<File>) => {
       const paths = [...new Set(files.slice(0, 50).flatMap((file) => {
         try {
@@ -137,6 +173,7 @@ const desktopApi: FileDropDesktopApi = {
     generateImage: (request: GenerateImageRequest) => ipcRenderer.invoke(GENERATION_IPC_CHANNELS.generateImage, request),
     analyzeImageLayers: (request: AnalyzeImageLayersRequest) =>
       ipcRenderer.invoke(GENERATION_IPC_CHANNELS.analyzeImageLayers, request),
+    analyzeVideo: (request: AnalyzeVideoRequest) => ipcRenderer.invoke(GENERATION_IPC_CHANNELS.analyzeVideo, request),
     generateVideo: (request: GenerateVideoRequest) => ipcRenderer.invoke(GENERATION_IPC_CHANNELS.generateVideo, request),
     generateAudio: (request: GenerateAudioRequest) => ipcRenderer.invoke(GENERATION_IPC_CHANNELS.generateAudio, request),
     optimizePrompt: (request: OptimizePromptRequest) => ipcRenderer.invoke(GENERATION_IPC_CHANNELS.optimizePrompt, request),

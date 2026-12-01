@@ -5,6 +5,9 @@ type RendererDesktopApi = DesktopApi & Readonly<{
     importDroppedImages: (
       files: ReadonlyArray<File>,
     ) => ReturnType<DesktopApi['library']['importImages']>
+    importDroppedVideos: (
+      files: ReadonlyArray<File>, remoteUrls: ReadonlyArray<string>,
+    ) => ReturnType<DesktopApi['library']['importVideos']>
   }>
 }>
 

@@ -44,6 +44,7 @@ export class ImageGenerationRequestError extends Error {
     message: string,
     options?: ErrorOptions,
     readonly httpStatus?: number,
+    readonly canFallback = true,
   ) {
     super(message, options)
     this.name = 'ImageGenerationRequestError'
@@ -58,6 +59,7 @@ export async function generateApiMartImage(
   size: ImageGenerationSize,
   referenceImages: ReadonlyArray<ImageReferenceInput> = [],
 ): Promise<ImageGenerationClientResult> {
+  let taskCompleted = false
   try {
     const imageUrl = await submitApiMartMediaTask({
       baseUrl,
@@ -74,6 +76,7 @@ export async function generateApiMartImage(
           : {}),
       },
     })
+    taskCompleted = true
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
     try {
@@ -87,12 +90,16 @@ export async function generateApiMartImage(
       clearTimeout(timeout)
     }
   } catch (error) {
+    if (taskCompleted && error instanceof ImageGenerationRequestError) {
+      throw new ImageGenerationRequestError(error.code, error.message, { cause: error }, error.httpStatus, false)
+    }
     if (!(error instanceof ApiMartRequestError)) throw error
     throw new ImageGenerationRequestError(
       mapApiMartImageErrorCode(error.code),
       error.message,
       { cause: error },
       error.httpStatus,
+      error.canFallback,
     )
   }
 }

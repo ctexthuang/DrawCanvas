@@ -43,6 +43,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -51,6 +52,8 @@ import {
 } from 'react'
 import type {
   AnalyzeImageLayersRequest,
+  AnalyzeVideoRequest,
+  ImportedVideoAsset,
   AnalyzedImageLayers,
   CanvasDocument,
   CanvasChatMessage,
@@ -86,6 +89,8 @@ import {
   defaultImageGenerationSizeForModel,
   imageGenerationSizeOptionsForModel,
   normalizeImageGenerationSize,
+  modelCapabilityKey,
+  videoGenerationOptionsForModel,
   type ProviderAdapterId,
 } from '../../../shared/domain/models'
 import {
@@ -104,11 +109,14 @@ import {
   type CanvasPoint,
 } from './canvas-graph'
 import { ImageLayerSplitNode } from './ImageLayerSplitNode'
+import { VideoReferenceNode } from './VideoReferenceNode'
+import { droppedVideoUrls, isDroppedVideo } from './video-frames'
 
 export type CanvasImageModelOption = Readonly<{
   key: string
   label: string
   adapterId: ProviderAdapterId
+  capabilityModelId?: string
 }>
 
 export type CanvasImageGenerationOutcome =
@@ -160,6 +168,9 @@ type InfiniteCanvasProps = Readonly<{
   onOptimizePrompt: (request: OptimizePromptRequest) => Promise<CanvasPromptOptimizationOutcome>
   onImportDroppedImages: (files: ReadonlyArray<File>) => Promise<ReadonlyArray<GeneratedArtwork>>
   onImportImages: () => Promise<ReadonlyArray<GeneratedArtwork>>
+  onImportVideos: (files?: ReadonlyArray<File>, remoteUrls?: ReadonlyArray<string>) => Promise<ReadonlyArray<ImportedVideoAsset>>
+  onLoadVideo: (fileName: string) => Promise<Uint8Array>
+  onAnalyzeVideo: (request: AnalyzeVideoRequest) => Promise<CanvasChatGenerationOutcome>
   onImportPastedImages: (
     files: ReadonlyArray<File>,
     remoteUrls: ReadonlyArray<string>,
@@ -290,6 +301,7 @@ const nodeTypes: ReadonlyArray<Readonly<{ type: CanvasNodeType; label: string; d
   { type: 'chat', label: 'AI 对话', description: '与模型讨论创意方向', icon: MessageSquare },
   { type: 'note', label: '便签', description: '记录灵感与待办事项', icon: StickyNote },
   { type: 'video', label: '视频', description: '添加视频生成节点', icon: Video },
+  { type: 'video-reference', label: '视频素材', description: '导入视频并反推提示词', icon: Video },
   { type: 'audio', label: '语音', description: '将文本合成为本地语音', icon: AudioLines },
 ]
 
@@ -314,8 +326,9 @@ export function createInitialCanvas(
   defaultImageModelKey = DEFAULT_IMAGE_MODEL_KEY,
   defaultImageModelName = 'GPT Image 2',
   defaultImageAdapterId?: ProviderAdapterId,
+  defaultImageCapabilityModelId?: string,
 ): CanvasDocument {
-  const defaultImageSize = defaultImageGenerationSizeForModel(defaultImageModelKey, defaultImageAdapterId)
+  const defaultImageSize = defaultImageGenerationSizeForModel(modelCapabilityKey(defaultImageModelKey, defaultImageCapabilityModelId), defaultImageAdapterId)
   return {
     version: 1,
     id: crypto.randomUUID(),
@@ -330,7 +343,7 @@ export function createInitialCanvas(
   }
 }
 
-export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, defaultChatModelKey, defaultImageModelKey, defaultVideoModelKey, document, imageModels, videoModels, onAnalyzeImageLayers, onChange, onClose, onGenerateAudio, onGenerateChatReply, onGenerateImage, onGenerateStoryboard, onGenerateVideo, onImportDroppedImages, onImportImages, onImportPastedImages, onLoadImage, onOpen, onOptimizePrompt, onSave, notify }: InfiniteCanvasProps) {
+export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, defaultChatModelKey, defaultImageModelKey, defaultVideoModelKey, document, imageModels, videoModels, onAnalyzeImageLayers, onChange, onClose, onGenerateAudio, onGenerateChatReply, onGenerateImage, onGenerateStoryboard, onGenerateVideo, onImportDroppedImages, onImportImages, onImportPastedImages, onImportVideos, onLoadVideo, onAnalyzeVideo, onLoadImage, onOpen, onOptimizePrompt, onSave, notify }: InfiniteCanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const documentRef = useRef(document)
@@ -342,6 +355,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   const clipboardRef = useRef<CanvasGraphSnapshot | null>(null)
   const internalClipboardMarkerRef = useRef<string | null>(null)
   const importPastedImagesRef = useRef(onImportPastedImages)
+  const videoImportOperationsRef = useRef(new Map<string, symbol>())
   const lastPointerWorldRef = useRef<CanvasPoint>({ x: 300, y: 240 })
   const spacePressedRef = useRef(false)
   const minimapPointerIdRef = useRef<number | null>(null)
@@ -678,7 +692,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   }
 
   function onNodePointerDown(event: ReactPointerEvent<HTMLElement>, node: CanvasNodeData): void {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('button, input, textarea, select, [data-port], .node-resize-handle')) return
+    if (event.button !== 0 || (event.target as HTMLElement).closest('button, input, textarea, select, video, audio, summary, [data-port], .node-resize-handle')) return
     event.stopPropagation()
     event.currentTarget.setPointerCapture(event.pointerId)
     setContextMenu(null)
@@ -1248,12 +1262,13 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       notify('请先在模型设置中启用并选择默认图片模型')
       return false
     }
+    const effectiveImageModel = imageModels.find((model) => model.key === effectiveModelKey)
     const size = normalizeImageGenerationSize(
-      effectiveModelKey,
+      modelCapabilityKey(effectiveModelKey, effectiveImageModel?.capabilityModelId),
       latestSource.type === 'generator' || latestSource.type === 'compositor'
         ? latestSource.imageSize
         : undefined,
-      imageModels.find((model) => model.key === effectiveModelKey)?.adapterId,
+      effectiveImageModel?.adapterId,
     )
     const count = latestSource.type === 'generator' || latestSource.type === 'compositor'
       ? latestSource.generationCount ?? 1
@@ -1799,7 +1814,16 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       notify('请先在模型设置中启用一个视频模型')
       return false
     }
-    const referenceImageFileNames = findReferenceImageFileNames(current, latestSource).slice(0, 12)
+    const referenceImageFileNames = findReferenceImageFileNames(current, latestSource)
+    const effectiveVideoModel = videoModels.find((model) => model.key === effectiveModelKey)
+    const videoOptions = videoGenerationOptionsForModel(modelCapabilityKey(effectiveModelKey, effectiveVideoModel?.capabilityModelId), effectiveVideoModel?.adapterId)
+    const maximumReferences = latestSource.modelKey ? Math.min(12, videoOptions.maximumReferences) : 12
+    if (referenceImageFileNames.length > maximumReferences) {
+      notify(`所选视频模型最多支持 ${maximumReferences} 张参考图，请减少连接后重试`)
+      return false
+    }
+    const duration = latestSource.videoDuration !== undefined && videoOptions.durations.includes(latestSource.videoDuration) ? latestSource.videoDuration : 5
+    const resolution = latestSource.videoResolution !== undefined && videoOptions.resolutions.includes(latestSource.videoResolution) ? latestSource.videoResolution : videoOptions.resolutions.includes('720P') ? '720P' : videoOptions.resolutions[0]
     const startedAt = new Date().toISOString()
     pushUndo()
     updateNode(latestSource.id, {
@@ -1814,8 +1838,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       const outcome = await onGenerateVideo({
         prompt: selectedPrompt.prompt,
         ...(latestSource.modelKey ? { modelKey: latestSource.modelKey } : {}),
-        duration: latestSource.videoDuration ?? 5,
-        resolution: latestSource.videoResolution ?? '768P',
+        duration,
+        resolution,
         ratio: latestSource.videoRatio ?? '16:9',
         referenceImageFileNames,
       })
@@ -2018,6 +2042,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
         return generateImage(latestNode)
       case 'video':
         return generateVideo(latestNode)
+      case 'video-reference':
+        return Boolean(latestNode.videoFileName)
       case 'audio':
         return generateAudio(latestNode)
       case 'image':
@@ -2118,6 +2144,15 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
 
   function onFileDrop(event: ReactDragEvent<HTMLDivElement>): void {
     if (!hasDraggedFiles(event.dataTransfer)) return
+    const files = Array.from(event.dataTransfer.files)
+    const videoFiles = files.filter(isDroppedVideo)
+    const remoteUrls = videoFiles.length ? [] : droppedVideoUrls(event.dataTransfer)
+    if (files.length === 0 && remoteUrls.length === 0) {
+      fileDragDepthRef.current = 0
+      setFileDragActive(false)
+      setFileDropTargetNodeId(null)
+      return
+    }
     event.preventDefault()
     event.stopPropagation()
     fileDragDepthRef.current = 0
@@ -2125,17 +2160,20 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     setFileDropTargetNodeId(null)
 
     const current = documentRef.current
+    const videoTarget = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId : undefined
+    const targetVideo = current.nodes.find((node) => node.id === videoTarget && node.type === 'video-reference')
+    if (targetVideo?.generationStatus === 'generating') { notify('视频分析进行中，请等待完成后更换素材'); return }
     const targetNodeId = findImageDropTargetNodeId(event.target, current)
-    const availableNodeCount = targetNodeId
+    const availableNodeCount = targetNodeId || targetVideo
       ? 50
       : Math.max(0, 500 - current.nodes.length)
     if (availableNodeCount === 0) {
       notify('画布节点数量已达到上限')
       return
     }
-    const supportedFiles = Array.from(event.dataTransfer.files).filter(isSupportedDroppedImage)
-    if (supportedFiles.length === 0) {
-      notify('仅支持拖入 PNG、JPG、JPEG 和 WEBP 图片')
+    const supportedFiles = files.filter(isSupportedDroppedImage)
+    if (supportedFiles.length === 0 && videoFiles.length === 0 && remoteUrls.length === 0) {
+      notify('支持拖入图片、MP4、MOV、WEBM 视频或公开视频直链')
       return
     }
     const acceptedFiles = supportedFiles.slice(0, Math.min(50, availableNodeCount))
@@ -2148,7 +2186,92 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       event.clientX,
       event.clientY,
     )
-    void importDroppedImagesAt(acceptedFiles, dropPoint, targetNodeId, current.id)
+    if (acceptedFiles.length) void importDroppedImagesAt(acceptedFiles, dropPoint, targetNodeId, current.id)
+    if (videoFiles.length || remoteUrls.length) {
+      if (videoFiles.length > 5) notify('本次将导入前 5 个视频')
+      void importVideosAt(dropPoint, current.id, targetVideo?.id, videoFiles.slice(0, Math.min(5, availableNodeCount)), remoteUrls)
+    }
+  }
+
+  async function importVideosAt(
+    point: CanvasPoint, documentId: string, targetId?: string,
+    files?: ReadonlyArray<File>, remoteUrls?: ReadonlyArray<string>,
+  ): Promise<void> {
+    const initial = documentRef.current
+    const originalTarget = initial.nodes.find((node) => node.id === targetId && node.type === 'video-reference')
+    if (initial.id !== documentId || (targetId && !originalTarget) || originalTarget?.generationStatus === 'generating') return
+    const operationKey = targetId ? `${documentId}:${targetId}` : undefined
+    const operation = Symbol()
+    if (operationKey) videoImportOperationsRef.current.set(operationKey, operation)
+    try {
+      notify('正在导入视频…')
+      const imported = await onImportVideos(files, remoteUrls)
+      const current = documentRef.current
+      if (current.id !== documentId || imported.length === 0) return
+      if (operationKey && videoImportOperationsRef.current.get(operationKey) !== operation) return
+      const target = current.nodes.find((node) => node.id === targetId && node.type === 'video-reference')
+      if (targetId && (!target || target.videoFileName !== originalTarget?.videoFileName)) return
+      if (target?.generationStatus === 'generating') { notify('视频分析进行中，请等待完成后更换素材'); return }
+      const accepted = imported.slice(0, Math.max(0, 500 - current.nodes.length + (target ? 1 : 0)))
+      if (!accepted.length) { notify('画布节点数量已达到上限'); return }
+      const occupied = current.nodes.filter((node) => node.id !== target?.id)
+        .map((node) => ({ ...nodeDimensions(node), x: node.x, y: node.y }))
+      const added: CanvasNodeData[] = accepted.map((video, index) => {
+        const replacement = index === 0 && target
+        const bounds = {
+          x: replacement ? target.x : Math.round(point.x - 170 + (index % 3) * 380),
+          y: replacement ? target.y : Math.round(point.y - 100 + Math.floor(index / 3) * 410),
+          width: replacement ? nodeDimensions(target).width : 340,
+          height: replacement ? nodeDimensions(target).height : 370,
+        }
+        if (!replacement) {
+          while (occupied.some((item) => rectanglesOverlap(bounds, item, 24))) bounds.y += 410
+        }
+        occupied.push(bounds)
+        return {
+          ...(replacement ? target : {}),
+          id: replacement ? target.id : `video-reference-${crypto.randomUUID()}`,
+          type: 'video-reference', title: video.title, videoFileName: video.videoFileName,
+          x: bounds.x, y: bounds.y, color: '#38bdf8',
+          generationStatus: undefined, generationError: undefined, videoAnalysisPrompt: undefined,
+        }
+      })
+      pushUndo()
+      emitDocument({ ...current, nodes: [...current.nodes.filter((node) => node.id !== target?.id), ...added], updatedAt: new Date().toISOString() })
+      setSelectedIds(new Set(added.map((node) => node.id)))
+      notify(`已导入 ${accepted.length} 个视频素材`)
+    } catch {
+      notify('视频导入失败，请检查文件格式和大小')
+    } finally {
+      if (operationKey && videoImportOperationsRef.current.get(operationKey) === operation) {
+        videoImportOperationsRef.current.delete(operationKey)
+      }
+    }
+  }
+
+  function placeVideoPrompt(sourceId: string, prompt: string, sourceFileName: string, documentId: string): void {
+    const current = documentRef.current
+    const source = current.nodes.find((node) => node.id === sourceId && node.videoFileName === sourceFileName)
+    if (current.id !== documentId || !source) return
+    const content = prompt.trim().slice(0, 20_000)
+    if (!content) { notify('模型没有返回可用的提示词'); return }
+    if (current.nodes.length >= 500 || current.connections.length >= 1000) {
+      updateNode(sourceId, { videoAnalysisPrompt: content })
+      notify('提示词已保存至视频素材，节点达到上限；删除部分节点后可重新反推')
+      return
+    }
+    const position = findGenerationNodePositions(current, source, 1, { width: 380, height: 400 })[0]
+    const result: CanvasNodeData = {
+      id: `prompt-${crypto.randomUUID()}`, type: 'prompt', title: `${source.title.slice(0, 100)} · 反推提示词`,
+      subtitle: content, x: position.x, y: position.y, width: 380, height: 400, color: '#aaff00',
+    }
+    pushUndo()
+    emitDocument({
+      ...current, nodes: [...current.nodes.map((node) => node.id === source.id ? { ...node, videoAnalysisPrompt: content } : node), result],
+      connections: [...current.connections, { id: `connection-${crypto.randomUUID()}`, from: source.id, to: result.id }],
+      updatedAt: new Date().toISOString(),
+    })
+    notify('视频提示词已生成')
   }
 
   async function importDroppedImagesAt(
@@ -2408,6 +2531,18 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
                 onAnalyzeImageLayers={(request, sourceFileName, dataUrl) => analyzeLayerNode(node, request, sourceFileName, dataUrl)}
                 onExportImageLayers={(dataUrl, layers, sourceFileName) => exportLayerNode(node, dataUrl, layers, sourceFileName)}
                 onImportImages={() => void importImagesIntoNode(node)}
+                videoReferenceControls={node.type === 'video-reference' ? <VideoReferenceNode
+                  key={`${document.id}:${node.id}:${node.videoFileName ?? ''}`} node={node} chatModels={chatModels} defaultChatModelKey={defaultChatModelKey}
+                  onImport={() => void importVideosAt({ x: node.x + 170, y: node.y + 100 }, document.id, node.id)}
+                  onLoad={onLoadVideo} onAnalyze={onAnalyzeVideo}
+                  onResult={(prompt, fileName) => placeVideoPrompt(node.id, prompt, fileName, document.id)}
+                  onUpdate={(patch) => {
+                    const current = documentRef.current
+                    if (current.id === document.id && current.nodes.some((item) => item.id === node.id && item.videoFileName === node.videoFileName)) {
+                      updateNode(node.id, patch)
+                    }
+                  }}
+                /> : undefined}
                 onLoadImage={onLoadImage}
                 onOptimizePrompt={() => void optimizePrompt(node)}
                 onCreatePrompt={(content, title) => createPromptFromText(node, content, title)}
@@ -2433,8 +2568,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
             <div className="canvas-drop-hint">
               <Upload size={18}/>
               <div>
-                <strong>{fileDropTargetNodeId ? '松开以填充这个图片节点' : '松开以创建本地参考图节点'}</strong>
-                <small>支持 PNG、JPG、JPEG、WEBP，一次最多 50 张</small>
+                <strong>{fileDropTargetNodeId ? '松开以导入素材' : '松开以创建图片或视频素材节点'}</strong>
+                <small>图片 / MP4 / MOV / WEBM 视频</small>
               </div>
             </div>
           )}
@@ -2615,6 +2750,7 @@ type CanvasNodeProps = Readonly<{
   onAnalyzeImageLayers: (request: AnalyzeImageLayersRequest, sourceFileName: string, dataUrl: string) => Promise<void>
   onExportImageLayers: (dataUrl: string, layers: ReadonlyArray<ImageLayerSlice>, sourceFileName: string) => Promise<void>
   onImportImages: () => void
+  videoReferenceControls?: ReactNode
   onLoadImage: (fileName: string) => Promise<string | null>
   onRemoveReference: (reference: ConnectedReferenceImage) => void
   onOptimizePrompt: () => void
@@ -2623,7 +2759,7 @@ type CanvasNodeProps = Readonly<{
   onDelete: () => void
 }>
 
-function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAudioModelKey, defaultChatModelKey, defaultImageModelKey, defaultVideoModelKey, generationNow, hasInputPort, hasOutputPort, imageModels, videoModels, videoPromptOptions, node, layerSplitSource, dropTarget, isAnalyzingLayers, isChatting, isExportingLayers, isGeneratingStoryboard, isOptimizingPrompt, storyboardInputAvailable, mentionReferenceImages, referenceImages, selected, onPointerDown, onPortOpen, onPortPointerDown, onResizePointerDown, onUpdate, onAnalyzeImageLayers, onExportImageLayers, onGenerateAudio, onGenerateImage, onGenerateStoryboard, onGenerateVideo, onImportImages, onLoadImage, onOptimizePrompt, onCreatePrompt, onRemoveReference, onSendChat, onDelete }: CanvasNodeProps) {
+function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAudioModelKey, defaultChatModelKey, defaultImageModelKey, defaultVideoModelKey, generationNow, hasInputPort, hasOutputPort, imageModels, videoModels, videoPromptOptions, node, layerSplitSource, dropTarget, isAnalyzingLayers, isChatting, isExportingLayers, isGeneratingStoryboard, isOptimizingPrompt, storyboardInputAvailable, mentionReferenceImages, referenceImages, selected, onPointerDown, onPortOpen, onPortPointerDown, onResizePointerDown, onUpdate, onAnalyzeImageLayers, onExportImageLayers, onGenerateAudio, onGenerateImage, onGenerateStoryboard, onGenerateVideo, onImportImages, videoReferenceControls, onLoadImage, onOptimizePrompt, onCreatePrompt, onRemoveReference, onSendChat, onDelete }: CanvasNodeProps) {
   const [storyboardHelpOpen, setStoryboardHelpOpen] = useState(false)
   const dimensions = nodeDimensions(node)
 
@@ -2769,6 +2905,7 @@ function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAud
           onUpdate={onUpdate}
         />
       )}
+      {node.type === 'video-reference' && videoReferenceControls}
       {node.type === 'video' && (
         <CanvasVideoNode
           defaultVideoModelKey={defaultVideoModelKey}
@@ -3145,8 +3282,9 @@ function ImageGenerationNodeControls({ activeGenerationCount, defaultImageModelK
 }>) {
   const effectiveModelKey = node.modelKey ?? defaultImageModelKey
   const selectedModel = imageModels.find((model) => model.key === effectiveModelKey)
-  const sizeOptions = imageGenerationSizeOptionsForModel(effectiveModelKey, selectedModel?.adapterId)
-  const selectedImageSize = normalizeImageGenerationSize(effectiveModelKey, node.imageSize, selectedModel?.adapterId)
+  const capabilityKey = modelCapabilityKey(effectiveModelKey, selectedModel?.capabilityModelId)
+  const sizeOptions = imageGenerationSizeOptionsForModel(capabilityKey, selectedModel?.adapterId)
+  const selectedImageSize = normalizeImageGenerationSize(capabilityKey, node.imageSize, selectedModel?.adapterId)
   return (
     <div className="generator-node-body">
       {isCompositor && (
@@ -3176,7 +3314,7 @@ function ImageGenerationNodeControls({ activeGenerationCount, defaultImageModelK
             const modelKey = event.target.value || undefined
             const nextEffectiveModelKey = modelKey ?? defaultImageModelKey
             const model = imageModels.find((item) => item.key === nextEffectiveModelKey)
-            const imageSize = normalizeImageGenerationSize(nextEffectiveModelKey, node.imageSize, model?.adapterId)
+            const imageSize = normalizeImageGenerationSize(modelCapabilityKey(nextEffectiveModelKey, model?.capabilityModelId), node.imageSize, model?.adapterId)
             onUpdate(isCompositor
               ? { modelKey, imageSize }
               : { modelKey, imageSize, subtitle: `${modelKey ? '' : '跟随默认 · '}${model?.label ?? '图片模型'} · ${formatImageSize(imageSize)}` })
@@ -3225,6 +3363,10 @@ function CanvasVideoNode({ defaultVideoModelKey, generationNow, node, onGenerate
   videoPromptOptions: ReadonlyArray<ConnectedVideoPrompt>
 }>) {
   const effectiveModelKey = node.modelKey ?? defaultVideoModelKey
+  const effectiveVideoModel = videoModels.find((model) => model.key === effectiveModelKey)
+  const videoOptions = videoGenerationOptionsForModel(modelCapabilityKey(effectiveModelKey, effectiveVideoModel?.capabilityModelId), effectiveVideoModel?.adapterId)
+  const selectedDuration = node.videoDuration !== undefined && videoOptions.durations.includes(node.videoDuration) ? node.videoDuration : 5
+  const selectedResolution = node.videoResolution !== undefined && videoOptions.resolutions.includes(node.videoResolution) ? node.videoResolution : videoOptions.resolutions.includes('720P') ? '720P' : videoOptions.resolutions[0]
   const selectedPrompt = videoPromptOptions.find((option) => option.id === node.videoPromptId) ?? videoPromptOptions[0]
   const usesOnlyFirstReference = effectiveModelKey.includes(':MiniMax-Hailuo-')
   const pending = node.generationStatus === 'queued' || node.generationStatus === 'generating'
@@ -3267,8 +3409,8 @@ function CanvasVideoNode({ defaultVideoModelKey, generationNow, node, onGenerate
       />
       <label>模型<select onChange={(event) => onUpdate({ modelKey: event.target.value || undefined })} value={node.modelKey ?? ''}><option value="">跟随默认 · {videoModels.find((model) => model.key === defaultVideoModelKey)?.label ?? '视频模型'}</option>{node.modelKey && !videoModels.some((model) => model.key === node.modelKey) && <option value={node.modelKey}>当前固定模型（不可用）</option>}{videoModels.map((model) => <option key={model.key} value={model.key}>{model.label}</option>)}</select></label>
       <div className="video-fields">
-        <label>时长<select onChange={(event) => onUpdate({ videoDuration: Number(event.target.value) })} value={node.videoDuration ?? 5}><option value="5">5 秒</option><option value="6">6 秒</option><option value="10">10 秒</option></select></label>
-        <label>清晰度<select onChange={(event) => onUpdate({ videoResolution: event.target.value as VideoGenerationResolution })} value={node.videoResolution ?? '768P'}><option value="768P">768P</option><option value="1080P">1080P</option><option value="2K">2K</option></select></label>
+        <label>时长<select onChange={(event) => onUpdate({ videoDuration: Number(event.target.value) })} value={selectedDuration}>{videoOptions.durations.map((duration) => <option key={duration} value={duration}>{duration} 秒</option>)}</select></label>
+        <label>清晰度<select onChange={(event) => onUpdate({ videoResolution: event.target.value as VideoGenerationResolution })} value={selectedResolution}>{videoOptions.resolutions.map((resolution) => <option key={resolution} value={resolution}>{resolution}</option>)}</select></label>
         <label>比例<select onChange={(event) => onUpdate({ videoRatio: event.target.value as VideoGenerationRatio })} value={node.videoRatio ?? '16:9'}><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option><option value="adaptive">自适应</option></select></label>
       </div>
       <button className="generate-button" disabled={pending || videoModels.length === 0 || !selectedPrompt} onClick={onGenerate} type="button">{pending ? <LoaderCircle className="is-spinning" size={14}/> : <Play fill="currentColor" size={14}/>} {pending ? `生成中 · ${elapsedSeconds} 秒` : node.videoFileName ? '重新生成视频' : '生成视频'}</button>
@@ -3571,10 +3713,10 @@ function createNodeData(
   videoModels: ReadonlyArray<CanvasImageModelOption>,
 ): CanvasNodeData {
   const count = document.nodes.filter((node) => node.type === type).length + 1
-  const labels: Record<CanvasNodeType, string> = { prompt: '创意提示词', storyboard: '分镜提示词', 'shot-list': '分镜节点', generator: '图像生成', compositor: '图片合成', image: '图片素材', 'layer-split': '图层拆分', 'reference-folder': '参考图文件夹', note: '新便签', chat: 'AI 对话', video: '视频生成', audio: '语音生成' }
+  const labels: Record<CanvasNodeType, string> = { prompt: '创意提示词', storyboard: '分镜提示词', 'shot-list': '分镜节点', generator: '图像生成', compositor: '图片合成', image: '图片素材', 'layer-split': '图层拆分', 'reference-folder': '参考图文件夹', note: '新便签', chat: 'AI 对话', video: '视频生成', 'video-reference': '视频素材', audio: '语音生成' }
   const defaultImageModel = imageModels.find((model) => model.key === defaultImageModelKey)
   const defaultImageModelName = defaultImageModel?.label ?? '默认图片模型'
-  const defaultImageSize = defaultImageGenerationSizeForModel(defaultImageModelKey, defaultImageModel?.adapterId)
+  const defaultImageSize = defaultImageGenerationSizeForModel(modelCapabilityKey(defaultImageModelKey, defaultImageModel?.capabilityModelId), defaultImageModel?.adapterId)
   const defaultVideoModelName = videoModels.find((model) => model.key === defaultVideoModelKey)?.label ?? '默认视频模型'
   return {
     id: `${type}-${crypto.randomUUID()}`,
@@ -3725,13 +3867,14 @@ function defaultSubtitle(type: CanvasNodeType): string {
     note: '记录一个新想法...',
     chat: '开始一段创意对话',
     video: '连接图片或提示词',
+    'video-reference': '',
     audio: '连接提示词或输入旁白文本',
   }
   return subtitles[type]
 }
 
 function defaultColor(type: CanvasNodeType): string {
-  const colors: Record<CanvasNodeType, string> = { prompt: '#aaff00', storyboard: '#f59e0b', 'shot-list': '#fbbf24', generator: '#7c5cff', compositor: '#d879ff', image: '#23c8ff', 'layer-split': '#2dd4bf', 'reference-folder': '#38bdf8', note: '#ffdb5c', chat: '#fb7185', video: '#f97316', audio: '#14b8a6' }
+  const colors: Record<CanvasNodeType, string> = { prompt: '#aaff00', storyboard: '#f59e0b', 'shot-list': '#fbbf24', generator: '#7c5cff', compositor: '#d879ff', image: '#23c8ff', 'layer-split': '#2dd4bf', 'reference-folder': '#38bdf8', note: '#ffdb5c', chat: '#fb7185', video: '#f97316', 'video-reference': '#38bdf8', audio: '#14b8a6' }
   return colors[type]
 }
 
@@ -3758,7 +3901,7 @@ function snapZoom(zoom: number): number {
 }
 
 function hasDraggedFiles(dataTransfer: DataTransfer): boolean {
-  return Array.from(dataTransfer.types).includes('Files') ||
+  return Array.from(dataTransfer.types).some((type) => type === 'Files' || type === 'text/uri-list' || type === 'text/html' || type === 'text/plain') ||
     Array.from(dataTransfer.items).some((item) => item.kind === 'file')
 }
 
@@ -4208,8 +4351,9 @@ function findGenerationNodePositions(
   document: CanvasDocument,
   source: CanvasNodeData,
   count: number,
+  resultSize?: Readonly<{ width: number; height: number }>,
 ): ReadonlyArray<CanvasPoint> {
-  const resultDimensions = nodeDimensions({ id: 'result-template', type: 'image', title: '', x: 0, y: 0 })
+  const resultDimensions = resultSize ?? nodeDimensions({ id: 'result-template', type: 'image', title: '', x: 0, y: 0 })
   const occupied = document.nodes.map((node) => ({ ...nodeDimensions(node), x: node.x, y: node.y }))
   const positions: CanvasPoint[] = []
   const originX = source.x + nodeDimensions(source).width + 78
@@ -4311,6 +4455,7 @@ function workflowFailureMessage(type: CanvasNodeType): string {
     note: '便签节点执行失败',
     chat: 'AI 对话失败',
     video: '视频生成失败',
+    'video-reference': '视频素材不可用',
     audio: '语音生成失败',
   }
   return messages[type]

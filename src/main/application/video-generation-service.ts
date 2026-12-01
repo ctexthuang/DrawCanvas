@@ -9,6 +9,7 @@ import {
   VideoGenerationRequestError,
 } from '../infrastructure/video-generation-client'
 import type { AppState } from './app-state'
+import { modelCapabilityKey, videoGenerationOptionsForModel } from '../../shared/domain/models'
 import { isRetryableRemoteStatus, ModelRoutingError, runWithModelRoute } from './model-routing'
 
 export type VideoGenerationServiceErrorCode =
@@ -27,6 +28,8 @@ export class VideoGenerationServiceError extends Error {
   }
 }
 
+class UnsupportedVideoOptionsError extends VideoGenerationServiceError {}
+
 export class VideoGenerationService {
   constructor(private readonly appState: AppState) {}
 
@@ -41,11 +44,22 @@ export class VideoGenerationService {
           if (provider.adapterId !== 'minimax' && provider.adapterId !== 'volcengine' && provider.adapterId !== 'apimart') {
             throw new VideoGenerationServiceError('UNSUPPORTED_PROVIDER', '该 API 服务的视频生成协议尚未接入')
           }
-          const maximumReferences = model.remoteModelId === 'MiniMax-H3'
-            ? 9
-            : model.remoteModelId.startsWith('MiniMax-Hailuo') ? 1 : 12
           const referenceFileNames = [...new Set(request.referenceImageFileNames ?? [])]
-            .slice(0, maximumReferences)
+          const options = videoGenerationOptionsForModel(modelCapabilityKey(model.key, model.capabilityModelId), provider.adapterId)
+          const maximumReferences = Math.min(12, options.maximumReferences)
+          if (referenceFileNames.length > maximumReferences) {
+            throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 最多支持 ${maximumReferences} 张参考图`)
+          }
+          if (provider.adapterId === 'volcengine') {
+            if (!options.durations.includes(request.duration) || !options.resolutions.includes(request.resolution)) {
+              throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 不支持所选时长或清晰度，请在视频节点重新选择`)
+            }
+            if ((model.capabilityModelId ?? model.remoteModelId).includes('-i2v-') && referenceFileNames.length === 0) {
+              throw new VideoGenerationServiceError('PROVIDER_REQUEST', '该历史图生视频模型需要连接一张首帧参考图')
+            }
+          } else if (request.resolution === '480P' || request.resolution === '4K' || request.duration > 15) {
+            throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 尚未支持所选时长或清晰度，不会自动降低规格`)
+          }
           const referenceImages = await this.appState.loadStoredImages(referenceFileNames)
           const normalizedRequest = normalizeVideoOptions(model.remoteModelId, request)
           const generated = provider.adapterId === 'minimax'
@@ -69,6 +83,7 @@ export class VideoGenerationService {
                 baseUrl: provider.baseUrl,
                 apiKey,
                 model: model.remoteModelId,
+                capabilityModelId: model.capabilityModelId,
                 referenceImages,
               })
           const video = await this.appState.saveGeneratedVideo({
@@ -105,7 +120,8 @@ export class VideoGenerationService {
 }
 
 function isRetryableVideoError(error: unknown): boolean {
-  return error instanceof VideoGenerationRequestError && (
+  if (error instanceof UnsupportedVideoOptionsError) return true
+  return error instanceof VideoGenerationRequestError && error.canFallback && (
     error.code === 'NETWORK' ||
     error.code === 'TIMEOUT' ||
     error.code === 'RATE_LIMIT' ||

@@ -19,6 +19,7 @@ const canvasNodeTypes: ReadonlySet<CanvasNodeType> = new Set([
   'note',
   'chat',
   'video',
+  'video-reference',
   'audio',
 ])
 
@@ -197,14 +198,15 @@ function isCanvasNode(value: unknown): value is CanvasNodeData {
       value.storyboardShots.every(isStoryboardShot)
     )) &&
     (value.videoFileName === undefined || isBoundedString(value.videoFileName, 260)) &&
+    (value.videoAnalysisPrompt === undefined || isStringAtMost(value.videoAnalysisPrompt, 20_000)) &&
     (value.videoPromptId === undefined || isBoundedString(value.videoPromptId, 400)) &&
     (value.videoDuration === undefined || (
       typeof value.videoDuration === 'number' &&
       Number.isInteger(value.videoDuration) &&
       value.videoDuration >= 4 &&
-      value.videoDuration <= 15
+      value.videoDuration <= 30
     )) &&
-    (value.videoResolution === undefined || value.videoResolution === '720P' || value.videoResolution === '768P' || value.videoResolution === '1080P' || value.videoResolution === '2K') &&
+    (value.videoResolution === undefined || value.videoResolution === '480P' || value.videoResolution === '720P' || value.videoResolution === '768P' || value.videoResolution === '1080P' || value.videoResolution === '2K' || value.videoResolution === '4K') &&
     (value.videoRatio === undefined || value.videoRatio === '16:9' || value.videoRatio === '9:16' || value.videoRatio === '1:1' || value.videoRatio === 'adaptive')
     && (value.audioFileName === undefined || isBoundedString(value.audioFileName, 260))
     && (value.audioVoiceId === undefined || isBoundedString(value.audioVoiceId, 200))

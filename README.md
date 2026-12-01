@@ -109,3 +109,27 @@ OpenAI 与 OpenAI 兼容协议支持 `gpt-image-2.5-flare`、`gpt-image-2.5-sunb
 模型回归测试：`node scripts/model-regression.mjs`。测试使用隔离的临时数据目录与模拟 Electron 网络接口，不读取本机模型密钥，也不会产生上游调用费用。
 
 图片默认路由会跳过不支持所选尺寸的候选模型，继续尝试后续选择，不会自动降低分辨率。节点固定选择模型时，尺寸不兼容会直接报错，不切换模型；鉴权失败和上游参数拒绝也不会触发自动切换。
+
+异步媒体任务使用保守的自动切换规则：视频任务（火山方舟、MiniMax、API Mart）及 API Mart 图片任务只有在创建阶段被明确限流拒绝时才允许切换备用模型；本地校验出的规格或参考图数量不兼容也可跳过候选模型。提交超时或断网、已获得任务 ID 后的轮询失败、任务失败、结果下载失败均停止自动切换，避免重复提交付费任务。手动重试前应先确认服务商任务记录；程序不会自动取消或恢复远端任务。
+
+## 火山方舟官方模型
+
+在“模型设置 → API 服务 → 新增服务”选择“火山方舟官方”，填写火山方舟 API Key 后保存。官方地址已预填；“获取 API Key”和“开通模型”会打开固定的火山方舟控制台页面。同一个服务下按“对话 Seed / 图片 Seedream / 视频 Seedance”分类，主动添加模型后再按需设为对应类型的默认模型，原有默认及回退选择会保留。
+
+当前型号覆盖 Seed 2.1 / 2.0 LTS、Seedream 5.5 / 5.0 Pro / Flash / 4.0、Seedance 2.5 / Flash / 2.0 / Fast / Mini。历史分类保留 Seed 1.6 / 1.8 / 旧版 2.0、Seedream 3.0 / 旧版 4.0 / 4.5 / 旧版 5.0 和 Seedance 1.x；不会悄悄替换远端 ID 或迁移默认配置。历史型号按官方公告标注“已下线”或“即将下线”，代码兼容并不代表官方服务仍可调用。自定义 ID 和 `ep-` 接入点可指定“接口兼容型号”，按所选版本使用尺寸、时长、清晰度与参考图规则；已添加的接入点可更新兼容型号，实际发送的仍是原始接入点 ID。
+
+Seed 使用 `/api/v3/chat/completions`，Seedream 使用 `/api/v3/images/generations`，Seedance 使用 `/api/v3/contents/generations/tasks` 并轮询下载结果。Seedance 新版本发送结构化时长、比例和清晰度，多参考图标记为 `reference_image`，旧版单图使用 `first_frame`。节点按版本显示参数，Seedance 2.5 最高 30 秒，2.0 最高 15 秒；支持的型号提供 480P、720P、1080P、4K，不将 2K/4K 静默降为 1080P。当前画布最多提交 12 张视频参考图，2.0 最多 9 张，2.5 Flash 最多 10 张；超过上限会在提交前提示。此接入覆盖文本及图片参考生成，不包含视频编辑、参考音频、首尾帧模式、原生图层拆分和全部高级参数。部分 1080P / 4K 输出为 HEVC 10bit，内置播放兼容性取决于系统。
+
+火山方舟官方模型列表查询需要 Access Key 鉴权，不是 API Key 服务的通用 `/models` 接口，因此提供型号选择、手动添加及“测试对话”；对话测试只向选中的已添加对话模型发送简短消息，可能产生少量费用，不拿图片或视频模型测试对话。新增服务不填充模型目录，也不改动已有默认路由。
+
+型号和参数于 2026-12-01 按[官方模型列表](https://docs.volcengine.com/docs/zh/ark/model-list.md)、[文本生成](https://docs.volcengine.com/docs/zh/ark/text-generation.md)、[图片生成 API](https://docs.volcengine.com/docs/zh/ark/image-generation-api.md)、[创建视频任务](https://docs.volcengine.com/docs/zh/ark/create-video-generation-task-api.md)、[模型列表鉴权](https://docs.volcengine.com/docs/zh/ark/list-foundation-models-api.md)及[下线公告](https://docs.volcengine.com/docs/zh/ark/model-deprecation-notice.md)核对。
+
+回归：`node scripts/seed-regression.mjs` 检查对话；`node scripts/ark-media-regression.mjs` 检查新旧型号、图片、视频任务及接入点映射；构建后运行 `node scripts/electron-seed-regression.mjs` 验证真实预加载、IPC、配置界面、节点参数及保存重载。界面测试复用已安装的 Playwright，可通过 `PLAYWRIGHT_MODULE` 指定路径。测试使用隔离目录、假密钥和模拟网络，不读取本机密钥或调用付费模型。
+
+## 视频素材与提示词反推
+
+将 MP4、M4V、MOV、WEBM 文件或公开 HTTPS 视频直链拖入画布，会保存到数据目录的 `library/videos/` 并创建可播放的视频素材节点。也可以从添加节点菜单新建“视频素材”后选择文件。每次最多 5 个视频，单个不超过 100 MB，总大小不超过 200 MB；受登录保护的网页链接、分享页和浏览器私有 blob 地址需要先下载成文件。
+
+在视频素材节点选择支持图像输入的对话模型，点击“反推提示词”，会创建相连的可编辑提示词节点，可继续连接视频生成或分镜。分析使用覆盖全片的最多 12 个按时间排序的 JPEG 采样帧，包含主体、动作、构图、光线、风格及运镜；它是基于画面推断的提示词，不是原始提示词，不包含音轨分析。时长上限为 60 分钟，长视频和快速剪辑建议截取短片段。无法解码的视频请转换为 H.264 MP4 或 VP8/VP9 WEBM。导入本身只保存本地素材，点击反推时才将采样画面发送给所选 API 服务。
+
+视频回归：`node scripts/video-regression.mjs` 检查导入、边界校验、回滚与模拟多模态请求；现有 `scripts/canvas-regression.mjs` 还覆盖真实抽帧、反推、重试和跨画布结果隔离。构建后运行 `scripts/electron-video-regression.mjs` 可验证真实沙箱预加载导入、IPC、保存后播放与进度跳转；两种界面测试复用已安装的 Playwright（可通过 `PLAYWRIGHT_MODULE` 指定），不安装新包、不读取真实密钥或调用付费模型。测试视频为仓库内合成的色条动画。

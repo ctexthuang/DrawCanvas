@@ -18,6 +18,7 @@ export type VideoGenerationClientRequest = Readonly<{
   baseUrl: string
   apiKey: string
   model: string
+  capabilityModelId?: string
   prompt: string
   duration: number
   resolution: VideoGenerationResolution
@@ -43,6 +44,7 @@ export class VideoGenerationRequestError extends Error {
     readonly code: VideoGenerationRequestErrorCode,
     message: string,
     readonly httpStatus?: number,
+    readonly canFallback = false,
   ) {
     super(message)
     this.name = 'VideoGenerationRequestError'
@@ -72,7 +74,7 @@ export async function generateApiMartVideo(
     return await downloadVideo(videoUrl)
   } catch (error) {
     if (!(error instanceof ApiMartRequestError)) throw error
-    throw new VideoGenerationRequestError(error.code, error.message, error.httpStatus)
+    throw new VideoGenerationRequestError(error.code, error.message, error.httpStatus, error.canFallback)
   }
 }
 
@@ -92,14 +94,20 @@ export async function generateVolcengineVideo(
 ): Promise<VideoGenerationClientResult> {
   const createPayload = {
     model: request.model,
+    resolution: request.resolution === '4K' ? '4k' : request.resolution.toLowerCase(),
+    ratio: request.ratio,
+    duration: request.duration,
     content: [
       {
         type: 'text',
-        text: `${request.prompt} --ratio ${request.ratio} --resolution ${volcengineResolution(request.resolution)} --dur ${request.duration}`,
+        text: request.prompt,
       },
       ...request.referenceImages.map((image) => ({
         type: 'image_url',
         image_url: { url: imageDataUrl(image) },
+        ...(!request.capabilityModelId && request.model.startsWith('ep-') ? {} : {
+          role: (request.capabilityModelId ?? request.model).startsWith('doubao-seedance-1-') ? 'first_frame' : 'reference_image',
+        }),
       })),
     ],
   }
@@ -122,7 +130,7 @@ export async function generateVolcengineVideo(
       const content = recordValue(task, 'content')
       return downloadVideo(requiredString(content, 'video_url', '火山方舟任务成功但没有返回视频地址'))
     }
-    if (status === 'failed' || status === 'cancelled') {
+    if (status === 'failed' || status === 'cancelled' || status === 'expired') {
       throw new VideoGenerationRequestError('REMOTE', remoteTaskError(task, '火山方舟视频生成失败'))
     }
   }
@@ -142,7 +150,7 @@ async function generateMiniMaxH3Video(
         model: request.model,
         content: [
           { type: 'text', text: request.prompt },
-          ...request.referenceImages.slice(0, 9).map((image) => ({
+          ...request.referenceImages.map((image) => ({
             type: 'image_url',
             image_url: { url: imageDataUrl(image) },
             role: 'reference_image',
@@ -254,7 +262,7 @@ async function requestJson(
       throw new VideoGenerationRequestError('AUTHENTICATION', message || 'API Key 无效或没有视频生成权限')
     }
     if (response.status === 429) {
-      throw new VideoGenerationRequestError('RATE_LIMIT', message || '请求过于频繁或账户额度不足，请稍后重试')
+      throw new VideoGenerationRequestError('RATE_LIMIT', message || '请求过于频繁或账户额度不足，请稍后重试', response.status, options.method === 'POST')
     }
     if (!response.ok) {
       throw new VideoGenerationRequestError(
@@ -269,8 +277,9 @@ async function requestJson(
     return payload
   } catch (error) {
     if (error instanceof VideoGenerationRequestError) throw error
-    if (controller.signal.aborted) throw new VideoGenerationRequestError('TIMEOUT', '视频服务请求超时')
-    throw new VideoGenerationRequestError('NETWORK', '无法连接视频服务，请检查网络和接口地址')
+    const submissionWarning = options.method === 'POST' ? '；提交结果未确认，请先检查服务商任务记录，避免重复生成' : ''
+    if (controller.signal.aborted) throw new VideoGenerationRequestError('TIMEOUT', `视频服务请求超时${submissionWarning}`)
+    throw new VideoGenerationRequestError('NETWORK', `无法连接视频服务，请检查网络和接口地址${submissionWarning}`)
   } finally {
     clearTimeout(timeout)
   }
@@ -291,6 +300,7 @@ async function downloadVideo(initialUrl: string): Promise<VideoGenerationClientR
       })
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location')
+        await response.body?.cancel()
         if (!location || redirects === MAX_REDIRECTS) {
           throw new VideoGenerationRequestError('INVALID_RESPONSE', '视频下载地址重定向异常')
         }
@@ -298,6 +308,7 @@ async function downloadVideo(initialUrl: string): Promise<VideoGenerationClientR
         continue
       }
       if (!response.ok) {
+        await response.body?.cancel()
         throw new VideoGenerationRequestError(
           'REMOTE',
           `生成视频下载失败（HTTP ${response.status}）`,
@@ -324,6 +335,7 @@ async function readLimitedBody(
 ): Promise<Uint8Array> {
   const contentLength = Number(response.headers.get('content-length') ?? 0)
   if (Number.isFinite(contentLength) && contentLength > maximumBytes) {
+    await response.body?.cancel()
     throw new VideoGenerationRequestError('INVALID_RESPONSE', oversizedMessage)
   }
   if (!response.body) return new Uint8Array()
@@ -365,10 +377,6 @@ function detectVideoMediaType(bytes: Uint8Array): 'video/mp4' | 'video/webm' {
 
 function imageDataUrl(image: ImageReferenceInput): string {
   return `data:${image.mediaType};base64,${Buffer.from(image.bytes).toString('base64')}`
-}
-
-function volcengineResolution(resolution: VideoGenerationResolution): '720p' | '1080p' {
-  return resolution === '1080P' || resolution === '2K' ? '1080p' : '720p'
 }
 
 function apiMartVideoResolution(resolution: VideoGenerationResolution): '720p' | '1080p' | '2K' {

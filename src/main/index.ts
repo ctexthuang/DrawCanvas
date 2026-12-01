@@ -18,6 +18,7 @@ import { clipboard, shell } from 'electron'
 import type {
   AddProviderModelRequest,
   AnalyzeImageLayersRequest,
+  AnalyzeVideoRequest,
   CanvasDocument,
   CheckForUpdatesRequest,
   ClearProviderApiKeyRequest,
@@ -36,9 +37,12 @@ import type {
   GeneratedArtwork,
   ImportDroppedImagesRequest,
   ImportPastedImagesRequest,
+  ImportVideosRequest,
+  LoadStoredVideoRequest,
   LoadGeneratedImageRequest,
   LoadRecentCanvasProjectRequest,
   OptimizePromptRequest,
+  OpenArkConsoleRequest,
   DiscoverProviderModelsRequest,
   ProviderConfig,
   ProviderConnectionTestResult,
@@ -72,7 +76,10 @@ import {
   UPDATE_IPC_CHANNELS,
 } from '../shared/contracts/ipc-channels'
 import { isCanvasDocument } from '../shared/domain/canvas-document'
-import { isImageGenerationSize, type ModelRoutes, type ProviderAdapterId } from '../shared/domain/models'
+import { ARK_CONSOLE_URLS } from '../shared/domain/ark-models'
+import { isAnalyzeVideoRequest, isImportVideosRequest, isStoredVideoFileName, MAX_VIDEO_IMPORT_COUNT } from '../shared/domain/video-analysis'
+import { VideoImportError } from './infrastructure/remote-video-client'
+import { findBuiltinModelByKey, isImageGenerationSize, type ModelRoutes, type ProviderAdapterId } from '../shared/domain/models'
 import { AppState, ProviderSecretUnavailableError } from './application/app-state'
 import {
   ImageGenerationService,
@@ -470,8 +477,8 @@ function isGenerateVideoRequest(value: unknown): value is GenerateVideoRequest {
       typeof request.modelKey === 'string' && request.modelKey.length > 0 && request.modelKey.length <= 400
     )) &&
     typeof request.duration === 'number' && Number.isInteger(request.duration) &&
-    request.duration >= 4 && request.duration <= 15 &&
-    (request.resolution === '720P' || request.resolution === '768P' || request.resolution === '1080P' || request.resolution === '2K') &&
+    request.duration >= 4 && request.duration <= 30 &&
+    (request.resolution === '480P' || request.resolution === '720P' || request.resolution === '768P' || request.resolution === '1080P' || request.resolution === '2K' || request.resolution === '4K') &&
     (request.ratio === '16:9' || request.ratio === '9:16' || request.ratio === '1:1' || request.ratio === 'adaptive') &&
     isImageReferenceFileNames(request.referenceImageFileNames, 12)
   )
@@ -603,6 +610,18 @@ function safeExportFileName(value: string): string {
 }
 
 function registerIpc(): void {
+  ipcMain.handle(
+    MODEL_IPC_CHANNELS.openArkConsole,
+    trustedHandler(async (request: OpenArkConsoleRequest) => {
+      if (request?.page !== 'api-key' && request?.page !== 'models') return failure('INVALID_INPUT', '火山方舟控制台页面无效')
+      try {
+        await shell.openExternal(ARK_CONSOLE_URLS[request.page])
+        return success(null)
+      } catch {
+        return failure('IO_ERROR', '无法打开火山方舟控制台')
+      }
+    }),
+  )
   ipcMain.handle(
     UPDATE_IPC_CHANNELS.check,
     trustedHandler(async (request: CheckForUpdatesRequest) => {
@@ -738,23 +757,31 @@ function registerIpc(): void {
     MODEL_IPC_CHANNELS.testProvider,
     trustedHandler(async (request: TestProviderRequest) => {
       if (!isProviderId(request?.id)) return failure('INVALID_INPUT', 'API 服务标识无效')
+      if (request.modelKey !== undefined && (typeof request.modelKey !== 'string' || !request.modelKey.trim() || request.modelKey.length > 400)) {
+        return failure('INVALID_INPUT', '测试模型标识无效')
+      }
       try {
         const savedProvider = await appState.getProvider(request.id)
         const apiKey = await appState.loadProviderApiKey(request.id)
         if (!apiKey) return failure('INVALID_INPUT', '请先保存 API Key')
+        const seedModel = savedProvider.adapterId === 'volcengine'
+          ? (await appState.loadSettings()).models.find((model) => model.providerId === savedProvider.id && model.kind === 'chat' && model.enabled && model.available && (request.modelKey === undefined || model.key === request.modelKey))
+          : undefined
+        if (savedProvider.adapterId === 'volcengine' && !seedModel) return failure('INVALID_INPUT', '请先添加火山方舟对话模型，再测试对话')
         const testedAt = new Date().toISOString()
         try {
           const result = await testProvider(
             savedProvider.adapterId,
             savedProvider.baseUrl,
             apiKey,
+            seedModel?.remoteModelId,
           )
           const provider = await appState.markProviderTest(request.id, 'connected', testedAt)
           const value: ProviderConnectionTestResult = {
             connected: true,
             provider,
             latencyMs: result.latencyMs,
-            message: '连接成功',
+            message: result.message,
           }
           return success(value)
         } catch (error) {
@@ -780,6 +807,7 @@ function registerIpc(): void {
       if (!isProviderId(request?.id)) return failure('INVALID_INPUT', 'API 服务标识无效')
       try {
         const provider = await appState.getProvider(request.id)
+        if (provider.adapterId === 'volcengine') return failure('UNSUPPORTED_PROVIDER', '火山方舟模型列表需要 Access Key 鉴权，请在官方服务中选择并添加模型')
         const apiKey = await appState.loadProviderApiKey(request.id)
         if (!apiKey) return failure('INVALID_INPUT', '请先保存 API Key')
         const result = await testProvider(
@@ -832,7 +860,16 @@ function registerIpc(): void {
         return failure('INVALID_INPUT', '模型配置无效')
       }
       try {
-        return success(await appState.addProviderModel({ ...request, remoteModelId, displayName }))
+        let capabilityModelId: string | undefined
+        if (request.capabilityModelId !== undefined) {
+          const provider = await appState.getProvider(request.providerId)
+          const basis = normalizeModelText(request.capabilityModelId, 200)
+          if (!basis || provider.adapterId !== 'volcengine' || findBuiltinModelByKey(`volcengine:${basis}`, provider.adapterId)?.kind !== request.kind) {
+            return failure('INVALID_INPUT', '接入点的兼容型号与模型类型不匹配')
+          }
+          capabilityModelId = basis
+        }
+        return success(await appState.addProviderModel({ ...request, remoteModelId, displayName, capabilityModelId }))
       } catch {
         return failure('IO_ERROR', '无法添加模型，模型 ID 可能已经存在')
       }
@@ -847,7 +884,17 @@ function registerIpc(): void {
         return failure('INVALID_INPUT', '模型配置无效')
       }
       try {
-        return success(await appState.updateProviderModel({ ...request, displayName }))
+        let capabilityModelId = request.capabilityModelId
+        if (capabilityModelId !== undefined && capabilityModelId !== null) {
+          const existing = (await appState.loadSettings()).models.find((model) => model.key === request.key)
+          const provider = existing ? await appState.getProvider(existing.providerId) : null
+          const basis = normalizeModelText(capabilityModelId, 200)
+          if (!basis || provider?.adapterId !== 'volcengine' || findBuiltinModelByKey(`volcengine:${basis}`, provider.adapterId)?.kind !== request.kind) {
+            return failure('INVALID_INPUT', '接入点的兼容型号与模型类型不匹配')
+          }
+          capabilityModelId = basis
+        }
+        return success(await appState.updateProviderModel({ ...request, displayName, capabilityModelId }))
       } catch {
         return failure('IO_ERROR', '无法修改模型')
       }
@@ -1085,6 +1132,51 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(
+    LIBRARY_IPC_CHANNELS.importVideos,
+    trustedHandler(async () => {
+      const options: OpenDialogOptions = {
+        title: '导入视频素材', defaultPath: app.getPath('videos'), buttonLabel: '导入视频',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '视频', extensions: ['mp4', 'm4v', 'mov', 'webm'] }],
+      }
+      const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options)
+      if (result.canceled || result.filePaths.length === 0) return failure('CANCELLED', '已取消导入视频')
+      if (result.filePaths.length > MAX_VIDEO_IMPORT_COUNT) return failure('INVALID_INPUT', '每次最多导入 5 个视频')
+      try {
+        return success(await appState.importVideos({ paths: result.filePaths, videos: [], remoteUrls: [] }))
+      } catch (error) {
+        return failure('INVALID_FILE', error instanceof VideoImportError ? error.message : '无法读取视频文件')
+      }
+    }),
+  )
+
+  ipcMain.handle(
+    LIBRARY_IPC_CHANNELS.importDroppedVideos,
+    trustedHandler(async (request: ImportVideosRequest) => {
+      if (!isImportVideosRequest(request) || request.paths.some((path) => !isAbsolute(path))) {
+        return failure('INVALID_INPUT', '拖入的视频无效，每次最多 5 个视频')
+      }
+      try {
+        return success(await appState.importVideos(request))
+      } catch (error) {
+        return failure('INVALID_FILE', error instanceof VideoImportError ? error.message : '无法读取视频文件')
+      }
+    }),
+  )
+
+  ipcMain.handle(
+    LIBRARY_IPC_CHANNELS.loadVideo,
+    trustedHandler(async (request: LoadStoredVideoRequest) => {
+      if (!isStoredVideoFileName(request?.fileName)) return failure('INVALID_INPUT', '视频素材标识无效')
+      try {
+        return success(await appState.loadStoredVideo(request.fileName))
+      } catch {
+        return failure('INVALID_FILE', '视频已被移动、删除或超过 100 MB')
+      }
+    }),
+  )
+
+  ipcMain.handle(
     LIBRARY_IPC_CHANNELS.importDroppedImages,
     trustedHandler(async (request: ImportDroppedImagesRequest) => {
       if (!isImportDroppedImagesRequest(request)) {
@@ -1257,6 +1349,19 @@ function registerIpc(): void {
           )
         }
         return failure('PROVIDER_ERROR', '提示词优化失败，请稍后重试')
+      }
+    }),
+  )
+
+  ipcMain.handle(
+    GENERATION_IPC_CHANNELS.analyzeVideo,
+    trustedHandler(async (request: AnalyzeVideoRequest) => {
+      if (!isAnalyzeVideoRequest(request)) return failure('INVALID_INPUT', '视频采样帧无效或超过大小限制')
+      try {
+        return success(await textGenerationService.analyzeVideo(request))
+      } catch (error) {
+        if (error instanceof TextGenerationServiceError) return failure(textGenerationDesktopErrorCode(error.code), error.message)
+        return failure('INVALID_FILE', '视频素材不存在或无法分析，请重新导入后重试')
       }
     }),
   )
@@ -1593,7 +1698,7 @@ async function registerMediaProtocol(): Promise<void> {
         url.search ||
         url.hash ||
         !(
-          (url.host === 'video' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(mp4|webm)$/i.test(fileName)) ||
+          (url.host === 'video' && isStoredVideoFileName(fileName)) ||
           (url.host === 'audio' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(mp3|wav)$/i.test(fileName))
         )
       ) return new Response(null, { status: 404 })

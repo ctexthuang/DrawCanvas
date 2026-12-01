@@ -1,6 +1,7 @@
 export const GENERATION_IPC_CHANNELS = {
   generateImage: 'generation:generate-image',
   analyzeImageLayers: 'generation:analyze-image-layers',
+  analyzeVideo: 'generation:analyze-video',
   generateVideo: 'generation:generate-video',
   generateAudio: 'generation:generate-audio',
   optimizePrompt: 'generation:optimize-prompt',
@@ -32,6 +33,9 @@ export const CANVAS_IPC_CHANNELS = {
 export const LIBRARY_IPC_CHANNELS = {
   load: 'library:load',
   importImages: 'library:import-images',
+  importVideos: 'library:import-videos',
+  importDroppedVideos: 'library:import-dropped-videos',
+  loadVideo: 'library:load-video',
   importDroppedImages: 'library:import-dropped-images',
   importPastedImages: 'library:import-pasted-images',
   remove: 'library:remove',
@@ -51,6 +55,7 @@ export const UPDATE_IPC_CHANNELS = {
 } as const
 
 export const MODEL_IPC_CHANNELS = {
+  openArkConsole: 'models:open-ark-console',
   createProvider: 'models:create-provider',
   updateProvider: 'models:update-provider',
   removeProvider: 'models:remove-provider',
