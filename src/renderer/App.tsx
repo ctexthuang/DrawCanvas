@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import type {
   AddProviderModelRequest,
   AnalyzeImageLayersRequest,
+  AnalyzeVideoRequest,
+  ImportedVideoAsset,
   AppSettings,
   AppUpdateCheck,
   CanvasDocument,
@@ -15,6 +17,7 @@ import type {
   GeneratedAudioAsset,
   GeneratedVideoAsset,
   OptimizePromptRequest,
+  OpenArkConsoleRequest,
   ProviderConnectionTestResult,
   RecentCanvasProject,
   ResourceCatalog,
@@ -267,6 +270,7 @@ export function App() {
       defaultImageModelKey,
       defaultImageModel?.displayName ?? '默认图片模型',
       defaultImageProvider?.adapterId,
+      defaultImageModel?.capabilityModelId,
     ))
     setCanvasIsActive(true)
     setPage('canvas')
@@ -682,6 +686,32 @@ export function App() {
       : { ok: false, error: result.error.message }
   }, [])
 
+  const analyzeCanvasVideo = useCallback(async (request: AnalyzeVideoRequest): Promise<CanvasChatGenerationOutcome> => {
+    if (!window.desktop) return { ok: false, error: '视频分析需要在 Electron 桌面端运行' }
+    const result = await window.desktop.generation.analyzeVideo(request)
+    return result.ok ? { ok: true, value: result.value } : { ok: false, error: result.error.message }
+  }, [])
+
+  const loadCanvasVideo = useCallback(async (fileName: string): Promise<Uint8Array> => {
+    if (!window.desktop) throw new Error('视频读取需要在 Electron 桌面端运行')
+    const result = await window.desktop.library.loadVideo({ fileName })
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }, [])
+
+  const importCanvasVideos = useCallback(async (files?: ReadonlyArray<File>, remoteUrls: ReadonlyArray<string> = []): Promise<ReadonlyArray<ImportedVideoAsset>> => {
+    if (!window.desktop) { notify('视频导入需要在 Electron 桌面端运行'); return [] }
+    const result = files === undefined
+      ? await window.desktop.library.importVideos()
+      : await window.desktop.library.importDroppedVideos(files, remoteUrls)
+    if (!result.ok) {
+      if (result.error.code !== 'CANCELLED') notify(result.error.message)
+      return []
+    }
+    void refreshStorageStats()
+    return result.value
+  }, [notify])
+
   const importCanvasReferenceImages = useCallback(async (): Promise<ReadonlyArray<GeneratedArtwork>> => {
     if (!window.desktop) {
       notify('本地参考图导入需要在 Electron 桌面端运行')
@@ -773,12 +803,19 @@ export function App() {
     return result.ok ? result.value.dataUrl : null
   }, [])
 
-  async function createProvider(request: CreateProviderRequest): Promise<boolean> {
+  async function openArkConsole(page: OpenArkConsoleRequest['page']): Promise<void> {
+    if (!window.desktop) { notify('打开官方控制台需要在 Electron 桌面端运行'); return }
+    const result = await window.desktop.models.openArkConsole({ page })
+    if (!result.ok) notify(result.error.message)
+  }
+
+  async function createProvider(request: CreateProviderRequest): Promise<string | null> {
     if (!window.desktop) {
+      const id = crypto.randomUUID()
       setSettings((current) => ({
         ...current,
         providers: [...current.providers, {
-          id: crypto.randomUUID(),
+          id,
           name: request.name,
           adapterId: request.adapterId,
           baseUrl: request.baseUrl,
@@ -789,16 +826,16 @@ export function App() {
         }],
       }))
       notify('API 服务已新增（浏览器预览）')
-      return true
+      return id
     }
     const result = await window.desktop.models.createProvider(request)
     if (!result.ok) {
       notify(result.error.message)
-      return false
+      return null
     }
     setSettings(result.value)
     notify('API 服务已新增')
-    return true
+    return result.value.providers.at(-1)?.id ?? null
   }
 
   async function updateProvider(request: UpdateProviderRequest): Promise<boolean> {
@@ -840,7 +877,7 @@ export function App() {
     return true
   }
 
-  async function testProvider(id: string): Promise<ProviderConnectionTestResult | null> {
+  async function testProvider(id: string, modelKey?: string): Promise<ProviderConnectionTestResult | null> {
     if (!window.desktop) {
       const provider = settings.providers.find((item) => item.id === id)
       if (!provider) return null
@@ -856,7 +893,7 @@ export function App() {
       notify(result.error.message)
       return result
     }
-    const response = await window.desktop.models.testProvider({ id })
+    const response = await window.desktop.models.testProvider({ id, modelKey })
     if (!response.ok) {
       notify(response.error.message)
       return null
@@ -950,7 +987,7 @@ export function App() {
 
   async function updateModel(request: UpdateProviderModelRequest): Promise<boolean> {
     if (!window.desktop) {
-      setSettings((current) => ({ ...current, models: current.models.map((model) => model.key === request.key ? { ...model, displayName: request.displayName, kind: request.kind } : model) }))
+      setSettings((current) => ({ ...current, models: current.models.map((model) => model.key === request.key ? { ...model, displayName: request.displayName, kind: request.kind, ...(request.capabilityModelId !== undefined ? { capabilityModelId: request.capabilityModelId ?? undefined } : {}) } : model) }))
       notify('模型已修改（浏览器预览）')
       return true
     }
@@ -1083,11 +1120,11 @@ export function App() {
       case 'resources':
         return <ResourcesPage currentCanvas={canvasIsActive ? canvasDocument : null} notify={notify} onDeletePrompt={deletePrompt} onDeleteWorkflow={deleteWorkflow} onRunWorkflow={runWorkflow} onSavePrompt={savePrompt} onSaveWorkflow={saveWorkflow} onUsePrompt={(prompt) => void newCanvas(prompt)} prompts={resourceCatalog.prompts} workflows={resourceCatalog.workflows} />
       case 'models':
-        return <ModelSettingsPage onAddModel={addModel} onClearProviderApiKey={clearProviderApiKey} onCreateProvider={createProvider} onDiscoverProviderModels={discoverProviderModels} onModelRoutesChange={(modelRoutes) => void updateSettings({ modelRoutes })} onRemoveModel={removeModel} onRemoveProvider={removeProvider} onSetModelEnabled={setModelEnabled} onSetProviderEnabled={setProviderEnabled} onTestProvider={testProvider} onUpdateModel={updateModel} onUpdateProvider={updateProvider} settings={settings}/>
+        return <ModelSettingsPage onAddModel={addModel} onClearProviderApiKey={clearProviderApiKey} onCreateProvider={createProvider} onOpenArkConsole={(page) => void openArkConsole(page)} onDiscoverProviderModels={discoverProviderModels} onModelRoutesChange={(modelRoutes) => void updateSettings({ modelRoutes })} onRemoveModel={removeModel} onRemoveProvider={removeProvider} onSetModelEnabled={setModelEnabled} onSetProviderEnabled={setProviderEnabled} onTestProvider={testProvider} onUpdateModel={updateModel} onUpdateProvider={updateProvider} settings={settings}/>
       case 'settings':
         return <SystemSettingsPage changingDirectory={storageChanging} onAccentChange={(color) => void updateSettings({ accentColor: color })} onCheckForUpdates={() => void checkForUpdates()} onChooseDirectory={() => void chooseStorageDirectory()} onOpenDirectory={() => void openStorageDirectory()} onOpenLatestRelease={() => void openLatestRelease()} onThemeChange={(theme: ThemeMode) => void updateSettings({ theme })} settings={settings} stats={stats} updateCheck={updateCheck} updateChecking={updateChecking} updateError={updateError} />
       case 'canvas':
-        return <InfiniteCanvas audioModels={audioModels} chatModels={chatModels} defaultAudioModelKey={primaryModelKey(settings.modelRoutes, 'audio') ?? ''} defaultChatModelKey={primaryModelKey(settings.modelRoutes, 'chat') ?? ''} defaultImageModelKey={primaryModelKey(settings.modelRoutes, 'image') ?? ''} defaultVideoModelKey={primaryModelKey(settings.modelRoutes, 'video') ?? ''} document={canvasDocument} imageModels={imageModels} notify={notify} onAnalyzeImageLayers={analyzeCanvasImageLayers} onChange={(nextDocument) => setCanvasDocument((currentDocument) => currentDocument.id === nextDocument.id ? nextDocument : currentDocument)} onClose={() => setPage('home')} onGenerateAudio={generateCanvasAudio} onGenerateChatReply={generateCanvasChatReply} onGenerateImage={generateCanvasImage} onGenerateStoryboard={generateCanvasStoryboard} onGenerateVideo={generateCanvasVideo} onImportDroppedImages={importDroppedCanvasReferenceImages} onImportImages={importCanvasReferenceImages} onImportPastedImages={importPastedCanvasReferenceImages} onLoadImage={loadGeneratedImage} onOpen={() => void openCanvasFile()} onOptimizePrompt={optimizeCanvasPrompt} onSave={() => void saveCanvasFile()} videoModels={videoModels} />
+        return <InfiniteCanvas audioModels={audioModels} chatModels={chatModels} defaultAudioModelKey={primaryModelKey(settings.modelRoutes, 'audio') ?? ''} defaultChatModelKey={primaryModelKey(settings.modelRoutes, 'chat') ?? ''} defaultImageModelKey={primaryModelKey(settings.modelRoutes, 'image') ?? ''} defaultVideoModelKey={primaryModelKey(settings.modelRoutes, 'video') ?? ''} document={canvasDocument} imageModels={imageModels} notify={notify} onAnalyzeImageLayers={analyzeCanvasImageLayers} onAnalyzeVideo={analyzeCanvasVideo} onImportVideos={importCanvasVideos} onLoadVideo={loadCanvasVideo} onChange={(nextDocument) => setCanvasDocument((currentDocument) => currentDocument.id === nextDocument.id ? nextDocument : currentDocument)} onClose={() => setPage('home')} onGenerateAudio={generateCanvasAudio} onGenerateChatReply={generateCanvasChatReply} onGenerateImage={generateCanvasImage} onGenerateStoryboard={generateCanvasStoryboard} onGenerateVideo={generateCanvasVideo} onImportDroppedImages={importDroppedCanvasReferenceImages} onImportImages={importCanvasReferenceImages} onImportPastedImages={importPastedCanvasReferenceImages} onLoadImage={loadGeneratedImage} onOpen={() => void openCanvasFile()} onOptimizePrompt={optimizeCanvasPrompt} onSave={() => void saveCanvasFile()} videoModels={videoModels} />
     }
   }
 
@@ -1119,7 +1156,7 @@ function canvasModelOptions(settings: AppSettings, kind: ModelKind): ReadonlyArr
     .filter((model) => model.kind === kind && model.enabled && model.available)
     .flatMap((model) => {
       const adapterId = enabledProviders.get(model.providerId)
-      return adapterId ? [{ key: model.key, label: model.displayName, adapterId }] : []
+      return adapterId ? [{ key: model.key, label: model.displayName, adapterId, capabilityModelId: model.capabilityModelId }] : []
     })
 }
 

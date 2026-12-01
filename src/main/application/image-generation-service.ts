@@ -6,7 +6,9 @@ import type {
 } from '../../shared/contracts/desktop'
 import {
   isImageGenerationSizeSupported,
+  modelCapabilityKey,
 } from '../../shared/domain/models'
+import { arkImageReferenceLimit } from '../../shared/domain/ark-models'
 import {
   generateApiMartImage,
   generateOpenAiCompatibleImage,
@@ -63,8 +65,14 @@ export class ImageGenerationService {
         request.modelKey,
         isRetryableImageError,
         async ({ apiKey, model, provider }) => {
-          if (!isImageGenerationSizeSupported(model.key, request.size, provider.adapterId)) {
+          if (!isImageGenerationSizeSupported(modelCapabilityKey(model.key, model.capabilityModelId), request.size, provider.adapterId)) {
             throw new UnsupportedImageSizeError(model.displayName, request.size)
+          }
+          if (provider.adapterId === 'volcengine' && referenceImages.length > arkImageReferenceLimit(model.capabilityModelId ?? model.remoteModelId)) {
+            throw new ImageGenerationServiceError('PROVIDER_REQUEST', `${model.displayName} 最多支持 ${arkImageReferenceLimit(model.capabilityModelId ?? model.remoteModelId)} 张参考图`)
+          }
+          if (provider.adapterId === 'volcengine' && (model.capabilityModelId ?? model.remoteModelId).includes('-t2i-') && referenceImages.length > 0) {
+            throw new ImageGenerationServiceError('PROVIDER_REQUEST', '该历史文生图模型不支持参考图，请选择 Seedream 4.0 或更新版本')
           }
           const generated = provider.adapterId === 'volcengine'
             ? await generateVolcengineImage(
@@ -151,7 +159,7 @@ function unsupportedImageProvider(): never {
 
 function isRetryableImageError(error: unknown): boolean {
   if (error instanceof UnsupportedImageSizeError) return true
-  return error instanceof ImageGenerationRequestError && (
+  return error instanceof ImageGenerationRequestError && error.canFallback && (
     error.code === 'NETWORK' ||
     error.code === 'DNS' ||
     error.code === 'CONNECTION_REFUSED' ||

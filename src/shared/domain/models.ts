@@ -1,6 +1,34 @@
+import { ARK_MODEL_PRESETS, ARK_VIDEO_MODEL_PRESETS } from './ark-models'
+
 export type ModelKind = 'image' | 'video' | 'chat' | 'audio'
 
 export type ProviderAdapterId = 'openai' | 'openai-sub2api' | 'apimart' | 'volcengine' | 'minimax'
+
+export type VideoGenerationResolution = '480P' | '720P' | '768P' | '1080P' | '2K' | '4K'
+export type VideoGenerationRatio = '16:9' | '9:16' | '1:1' | 'adaptive'
+
+export type VideoGenerationOptions = Readonly<{
+  durations: ReadonlyArray<number>
+  resolutions: ReadonlyArray<VideoGenerationResolution>
+  maximumReferences: number
+}>
+
+export function videoGenerationOptionsForModel(modelKey: string, adapterId?: ProviderAdapterId): VideoGenerationOptions {
+  const remoteId = modelKey.slice(modelKey.indexOf(':') + 1)
+  if (adapterId === 'volcengine') {
+    const preset = ARK_VIDEO_MODEL_PRESETS.find((model) => model.remoteModelId === remoteId)
+    const isLegacy = remoteId.startsWith('doubao-seedance-1-')
+    return {
+      durations: isLegacy ? [5, 6, 10] : Array.from({ length: (preset?.maximumDuration ?? 15) - 3 }, (_, index) => index + 4),
+      resolutions: preset?.resolutions ?? (isLegacy && remoteId.includes('-lite-') ? ['720P'] : ['720P', '1080P']),
+      maximumReferences: preset?.maximumReferences ?? (isLegacy ? (remoteId.includes('-t2v-') ? 0 : 1) : 9),
+    }
+  }
+  return {
+    durations: [5, 6, 10], resolutions: ['768P', '1080P', '2K'],
+    maximumReferences: adapterId === 'minimax' ? remoteId === 'MiniMax-H3' ? 9 : 1 : 12,
+  }
+}
 
 export type ProviderModelSource = 'builtin' | 'discovered' | 'manual'
 
@@ -74,6 +102,7 @@ export type ProviderModelDefinition = Readonly<{
   badge?: string
   supportsAutomaticImageSize?: boolean
   imageSizeMappings?: ReadonlyArray<ImageGenerationSizeMapping>
+  capabilityModelId?: string
 }>
 
 export type ConfiguredProviderModel = Readonly<ProviderModelDefinition & {
@@ -90,6 +119,10 @@ export type ModelRoutes = Readonly<Partial<Record<ModelKind, ModelRoute>>>
 
 export function createProviderModelKey(providerId: string, remoteModelId: string): string {
   return `${providerId}:${remoteModelId}`
+}
+
+export function modelCapabilityKey(key: string, capabilityModelId?: string): string {
+  return capabilityModelId ? `${key.slice(0, key.indexOf(':') + 1)}${capabilityModelId}` : key
 }
 
 export function inferModelKind(remoteModelId: string): ModelKind {
@@ -264,15 +297,9 @@ function createOpenAiProviderModels(providerId: 'openai' | 'openai-sub2api'): Re
 export const BUILTIN_PROVIDER_MODELS: ReadonlyArray<ProviderModelDefinition> = [
   ...createOpenAiProviderModels('openai'),
   ...createOpenAiProviderModels('openai-sub2api'),
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seedream-5-0-260128'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seedream-5-0-260128',
-    displayName: 'Doubao Seedream 5.0',
-    kind: 'image',
-    description: '火山方舟最新图片生成模型，支持知识增强与专业场景生成',
-    badge: '推荐',
-    imageSizeMappings: [
+  ...ARK_MODEL_PRESETS.map((model): ProviderModelDefinition => ({
+    ...model, key: createProviderModelKey('volcengine', model.remoteModelId), providerId: 'volcengine',
+    ...(model.kind === 'image' ? { imageSizeMappings: [
       imageSizeMapping('2048x2048', '1:1', '2k'),
       imageSizeMapping('2304x1728', '4:3', '2k'),
       imageSizeMapping('1728x2304', '3:4', '2k'),
@@ -282,88 +309,17 @@ export const BUILTIN_PROVIDER_MODELS: ReadonlyArray<ProviderModelDefinition> = [
       imageSizeMapping('1440x2560', '9:16', '2k'),
       imageSizeMapping('3024x1296', '21:9', '2k'),
       imageSizeMapping('1296x3024', '9:21', '2k'),
-    ],
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seedream-5-0-lite-260128'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seedream-5-0-lite-260128',
-    displayName: 'Doubao Seedream 5.0 Lite',
-    kind: 'image',
-    description: 'Seedream 5.0 轻量版本，适合低延迟图片生成',
-    imageSizeMappings: [
-      imageSizeMapping('2048x2048', '1:1', '2k'),
-      imageSizeMapping('2304x1728', '4:3', '2k'),
-      imageSizeMapping('1728x2304', '3:4', '2k'),
-      imageSizeMapping('2496x1664', '3:2', '2k'),
-      imageSizeMapping('1664x2496', '2:3', '2k'),
-      imageSizeMapping('2560x1440', '16:9', '2k'),
-      imageSizeMapping('1440x2560', '9:16', '2k'),
-      imageSizeMapping('3024x1296', '21:9', '2k'),
-      imageSizeMapping('1296x3024', '9:21', '2k'),
-    ],
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seedream-4-5-251128'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seedream-4-5-251128',
-    displayName: 'Doubao Seedream 4.5',
-    kind: 'image',
-    description: '支持高质量生成、图像编辑与 4K 输出的稳定版本',
-    imageSizeMappings: [
-      imageSizeMapping('2048x2048', '1:1', '2k'),
-      imageSizeMapping('2304x1728', '4:3', '2k'),
-      imageSizeMapping('1728x2304', '3:4', '2k'),
-      imageSizeMapping('2496x1664', '3:2', '2k'),
-      imageSizeMapping('1664x2496', '2:3', '2k'),
-      imageSizeMapping('2560x1440', '16:9', '2k'),
-      imageSizeMapping('1440x2560', '9:16', '2k'),
-      imageSizeMapping('3024x1296', '21:9', '2k'),
-      imageSizeMapping('1296x3024', '9:21', '2k'),
-    ],
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seedance-2-0-260128'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seedance-2-0-260128',
-    displayName: 'Doubao Seedance 2.0',
-    kind: 'video',
-    description: '火山方舟新一代视听生成模型，支持多模态参考与原生音轨',
-    badge: '推荐',
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seedance-1-5-pro-251215'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seedance-1-5-pro-251215',
-    displayName: 'Doubao Seedance 1.5 Pro',
-    kind: 'video',
-    description: '支持文生视频、图生视频与有声视频生成',
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seed-2-0-pro-260215'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seed-2-0-pro-260215',
-    displayName: 'Doubao Seed 2.0 Pro',
-    kind: 'chat',
-    description: '面向复杂推理与长链路 Agent 任务的旗舰通用模型',
-    badge: '推荐',
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seed-2-0-lite-260215'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seed-2-0-lite-260215',
-    displayName: 'Doubao Seed 2.0 Lite',
-    kind: 'chat',
-    description: '支持文本、图像、视频与音频理解的高性价比通用模型',
-  },
-  {
-    key: createProviderModelKey('volcengine', 'doubao-seed-2-0-mini-260215'),
-    providerId: 'volcengine',
-    remoteModelId: 'doubao-seed-2-0-mini-260215',
-    displayName: 'Doubao Seed 2.0 Mini',
-    kind: 'chat',
-    description: '适合低延迟、高并发对话和轻量任务',
-  },
+      ...(!model.badge ? [
+        imageSizeMapping('1024x1024', '1:1', 'standard'),
+        imageSizeMapping('2048x1152', '16:9', 'standard'),
+        imageSizeMapping('1152x2048', '9:16', 'standard'),
+      ] : []),
+      ...(/seedream-(5-5|4-[05])-/.test(model.remoteModelId) ? [
+        imageSizeMapping('3840x2160', '16:9', '4k'),
+        imageSizeMapping('2160x3840', '9:16', '4k'),
+      ] : []),
+    ] } : {}),
+  })),
   {
     key: createProviderModelKey('minimax', 'image-01'),
     providerId: 'minimax',

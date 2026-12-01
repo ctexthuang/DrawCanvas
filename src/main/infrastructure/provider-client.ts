@@ -32,7 +32,9 @@ export async function testProvider(
   adapterId: ProviderAdapterId,
   baseUrl: string,
   apiKey: string,
+  modelId?: string,
 ): Promise<ProviderClientResult> {
+  if (adapterId === 'volcengine') return testArkProvider(baseUrl, apiKey, modelId)
   if (adapterId !== 'apimart') {
     return testOpenAiCompatibleProvider(
       baseUrl,
@@ -55,6 +57,38 @@ export async function testProvider(
   } catch (error) {
     if (!(error instanceof ApiMartRequestError)) throw error
     throw new ProviderRequestError(mapApiMartErrorCode(error.code), error.message, Math.max(1, Math.round(performance.now() - startedAt)))
+  }
+}
+
+async function testArkProvider(baseUrl: string, apiKey: string, modelId?: string): Promise<ProviderClientResult> {
+  if (!modelId) throw new ProviderRequestError('INVALID_RESPONSE', '请先添加火山方舟对话模型，再测试对话')
+  const startedAt = performance.now()
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  try {
+    const [endpoint] = createOpenAiEndpointCandidates(baseUrl, 'chat/completions', 'openai')
+    const response = await net.fetch(endpoint, {
+      method: 'POST',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: '请只回复 OK' }], max_tokens: 16, ...(/^(doubao-seed-|ep-)/.test(modelId) ? { thinking: { type: 'disabled' } } : {}), stream: false }),
+      signal: controller.signal, bypassCustomProtocolHandlers: true,
+    })
+    const latencyMs = Math.max(1, Math.round(performance.now() - startedAt))
+    const bytes = await readLimitedBody(response, latencyMs)
+    const payload = parseJson(bytes)
+    const message = extractRemoteErrorMessage(payload, bytes)
+    if (response.status === 401 || response.status === 403) throw new ProviderRequestError('AUTHENTICATION', message || '火山方舟 API Key 无效或未开通该模型', latencyMs)
+    if (!response.ok) throw new ProviderRequestError('REMOTE', message || `Seed 对话测试失败（HTTP ${response.status}）`, latencyMs)
+    const choice = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0] : null
+    if (!isRecord(choice) || !isRecord(choice.message) || typeof choice.message.content !== 'string' || !choice.message.content.trim()) {
+      throw new ProviderRequestError('INVALID_RESPONSE', 'Seed 未返回有效的对话内容', latencyMs)
+    }
+    return { latencyMs, availableModels: [], message: '火山方舟对话测试成功' }
+  } catch (error) {
+    if (error instanceof ProviderRequestError) throw error
+    throw new ProviderRequestError(controller.signal.aborted ? 'TIMEOUT' : 'NETWORK', controller.signal.aborted ? 'Seed 对话测试超时，请稍后重试' : '无法连接火山方舟官方服务', Math.max(1, Math.round(performance.now() - startedAt)))
+  } finally {
+    clearTimeout(timeout)
   }
 }
 

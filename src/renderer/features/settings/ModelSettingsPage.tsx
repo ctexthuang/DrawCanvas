@@ -5,6 +5,7 @@ import {
   Database,
   Eye,
   EyeOff,
+  ExternalLink,
   Image as ImageIcon,
   KeyRound,
   LoaderCircle,
@@ -25,6 +26,7 @@ import type {
   CreateProviderRequest,
   ProviderConfig,
   ProviderConnectionTestResult,
+  OpenArkConsoleRequest,
   UpdateProviderModelRequest,
   UpdateProviderRequest,
 } from '../../../shared/contracts/desktop'
@@ -34,21 +36,25 @@ import type {
   ModelRoutes,
   ProviderAdapterId,
 } from '../../../shared/domain/models'
+import { ARK_MODEL_PRESETS, ARK_OFFICIAL_BASE_URL } from '../../../shared/domain/ark-models'
+import { createProviderModelKey } from '../../../shared/domain/models'
 
 type SettingsSection = 'defaults' | 'providers' | 'catalog'
+type ArkModelKind = Exclude<ModelKind, 'audio'>
 
 type ModelSettingsPageProps = Readonly<{
   settings: Pick<AppSettings, 'models' | 'modelRoutes' | 'providers'>
   onAddModel: (request: AddProviderModelRequest) => Promise<boolean>
   onClearProviderApiKey: (id: string) => Promise<boolean>
-  onCreateProvider: (request: CreateProviderRequest) => Promise<boolean>
+  onCreateProvider: (request: CreateProviderRequest) => Promise<string | null>
+  onOpenArkConsole: (page: OpenArkConsoleRequest['page']) => void
   onDiscoverProviderModels: (id: string) => Promise<boolean>
   onModelRoutesChange: (routes: ModelRoutes) => void
   onRemoveModel: (key: string) => Promise<boolean>
   onRemoveProvider: (id: string) => Promise<boolean>
   onSetModelEnabled: (key: string, enabled: boolean) => Promise<boolean>
   onSetProviderEnabled: (id: string, enabled: boolean) => Promise<boolean>
-  onTestProvider: (id: string) => Promise<ProviderConnectionTestResult | null>
+  onTestProvider: (id: string, modelKey?: string) => Promise<ProviderConnectionTestResult | null>
   onUpdateModel: (request: UpdateProviderModelRequest) => Promise<boolean>
   onUpdateProvider: (request: UpdateProviderRequest) => Promise<boolean>
 }>
@@ -56,11 +62,11 @@ type ModelSettingsPageProps = Readonly<{
 const modelKinds: ReadonlyArray<ModelKind> = ['chat', 'image', 'video', 'audio']
 const routeSlotLabels = ['主选模型', '第二选择', '第三选择'] as const
 const adapterLabels: Readonly<Record<ProviderAdapterId, string>> = {
-  openai: 'OpenAI 官方协议',
-  'openai-sub2api': 'OpenAI 兼容 / Sub2API',
-  apimart: 'API Mart 协议',
-  volcengine: '火山方舟协议',
-  minimax: 'MiniMax 协议',
+  volcengine: '火山方舟官方',
+  openai: 'OpenAI 官方',
+  minimax: 'MiniMax 官方',
+  apimart: 'API Mart',
+  'openai-sub2api': '自定义 OpenAI 兼容服务',
 }
 const kindMeta: Readonly<Record<ModelKind, { label: string; icon: typeof Bot }>> = {
   chat: { label: '对话', icon: MessageSquareText },
@@ -74,6 +80,7 @@ export function ModelSettingsPage({
   onAddModel,
   onClearProviderApiKey,
   onCreateProvider,
+  onOpenArkConsole,
   onDiscoverProviderModels,
   onModelRoutesChange,
   onRemoveModel,
@@ -112,11 +119,20 @@ export function ModelSettingsPage({
         {section === 'defaults' && <DefaultRoutesView models={settings.models} onChange={onModelRoutesChange} providers={settings.providers} routes={settings.modelRoutes}/>}
         {section === 'providers' && (
           <ProviderSettingsView
+            key={creatingProvider ? 'new-provider' : activeProvider?.id ?? 'no-provider'}
             activeProvider={creatingProvider ? undefined : activeProvider}
             activeProviderId={activeProviderId}
             creating={creatingProvider}
             onClearApiKey={onClearProviderApiKey}
             onCreate={onCreateProvider}
+            onAddModel={onAddModel}
+            onUpdateModel={onUpdateModel}
+            onOpenArkConsole={onOpenArkConsole}
+            models={settings.models}
+            onUseModel={(kind, key) => onModelRoutesChange({
+              ...settings.modelRoutes,
+              [kind]: { modelKeys: [key, ...(settings.modelRoutes[kind]?.modelKeys ?? []).filter((value) => value !== key)].slice(0, 3) },
+            })}
             onDiscover={onDiscoverProviderModels}
             onRemove={onRemoveProvider}
             onSelect={(id) => { setCreatingProvider(false); setActiveProviderId(id) }}
@@ -184,86 +200,154 @@ function DefaultRoutesView({ models, onChange, providers, routes }: Readonly<{
   )
 }
 
-function ProviderSettingsView({ activeProvider, activeProviderId, creating, onClearApiKey, onCreate, onDiscover, onRemove, onSelect, onSetCreating, onSetEnabled, onTest, onUpdate, providers }: Readonly<{
+function ProviderSettingsView({ activeProvider, activeProviderId, creating, models, onAddModel, onUpdateModel, onOpenArkConsole, onUseModel, onClearApiKey, onCreate, onDiscover, onRemove, onSelect, onSetCreating, onSetEnabled, onTest, onUpdate, providers }: Readonly<{
   activeProvider?: ProviderConfig
   activeProviderId: string
   creating: boolean
   onClearApiKey: (id: string) => Promise<boolean>
-  onCreate: (request: CreateProviderRequest) => Promise<boolean>
+  onCreate: (request: CreateProviderRequest) => Promise<string | null>
+  models: ReadonlyArray<ConfiguredProviderModel>
+  onAddModel: (request: AddProviderModelRequest) => Promise<boolean>
+  onUpdateModel: (request: UpdateProviderModelRequest) => Promise<boolean>
+  onOpenArkConsole: (page: OpenArkConsoleRequest['page']) => void
+  onUseModel: (kind: ArkModelKind, key: string) => void
   onDiscover: (id: string) => Promise<boolean>
   onRemove: (id: string) => Promise<boolean>
   onSelect: (id: string) => void
   onSetCreating: (value: boolean) => void
   onSetEnabled: (id: string, enabled: boolean) => Promise<boolean>
-  onTest: (id: string) => Promise<ProviderConnectionTestResult | null>
+  onTest: (id: string, modelKey?: string) => Promise<ProviderConnectionTestResult | null>
   onUpdate: (request: UpdateProviderRequest) => Promise<boolean>
   providers: ReadonlyArray<ProviderConfig>
 }>) {
+  const existingArkModel = activeProvider?.adapterId === 'volcengine'
+    ? models.find((model) => model.providerId === activeProvider.id && model.kind !== 'audio' && model.enabled && model.available)
+    : undefined
+  const initialKind = existingArkModel?.kind === 'image' || existingArkModel?.kind === 'video' ? existingArkModel.kind : 'chat'
+  const existingArkPreset = ARK_MODEL_PRESETS.find((model) => model.kind === initialKind && model.remoteModelId === existingArkModel?.remoteModelId)
   const [name, setName] = useState('')
-  const [adapterId, setAdapterId] = useState<ProviderAdapterId>('openai-sub2api')
+  const [adapterId, setAdapterId] = useState<ProviderAdapterId>('volcengine')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<ProviderConnectionTestResult | null>(null)
+  const [arkKind, setArkKind] = useState<ArkModelKind>(initialKind)
+  const [arkModelId, setArkModelId] = useState<string>(existingArkPreset?.remoteModelId ?? (existingArkModel ? 'custom' : ARK_MODEL_PRESETS[0].remoteModelId))
+  const [customArkId, setCustomArkId] = useState(existingArkModel && !existingArkPreset ? existingArkModel.remoteModelId : '')
+  const [customArkName, setCustomArkName] = useState(existingArkModel && !existingArkPreset ? existingArkModel.displayName : '')
+  const [customArkBasis, setCustomArkBasis] = useState(existingArkModel?.capabilityModelId ?? '')
 
   useEffect(() => {
-    setName(activeProvider?.name ?? '')
-    setAdapterId(activeProvider?.adapterId ?? 'openai-sub2api')
-    setBaseUrl(activeProvider?.baseUrl ?? '')
+    setName(activeProvider?.name ?? '火山方舟')
+    setAdapterId(activeProvider?.adapterId ?? 'volcengine')
+    setBaseUrl(activeProvider?.baseUrl ?? ARK_OFFICIAL_BASE_URL)
     setApiKey('')
     setShowKey(false)
     setTestResult(null)
-  }, [activeProvider, creating])
+  }, [activeProvider?.id, activeProvider?.name, activeProvider?.adapterId, activeProvider?.baseUrl, activeProvider?.hasApiKey, creating])
 
   const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, '')
   const baseUrlError = getBaseUrlError(normalizedBaseUrl, adapterId)
   const isDirty = creating || Boolean(activeProvider && (name.trim() !== activeProvider.name || adapterId !== activeProvider.adapterId || normalizedBaseUrl !== activeProvider.baseUrl || apiKey.trim()))
+  const arkPresets = ARK_MODEL_PRESETS.filter((model) => model.kind === arkKind)
+  const arkPreset = arkPresets.find((model) => model.remoteModelId === arkModelId)
+  const selectedArkId = arkModelId === 'custom' ? customArkId.trim() : arkPreset?.remoteModelId ?? ''
+  const selectedArkName = arkPreset?.displayName ?? customArkName.trim()
+  const addedArkModel = activeProvider && models.find((model) => model.key === createProviderModelKey(activeProvider.id, selectedArkId))
+  const capabilityChanged = arkModelId === 'custom' && addedArkModel && (addedArkModel.capabilityModelId ?? '') !== customArkBasis
+  const testArkModel = addedArkModel?.kind === 'chat' && addedArkModel.enabled && addedArkModel.available ? addedArkModel : undefined
+
+  function selectArkKind(kind: ArkModelKind): void {
+    const existing = models.find((model) => model.providerId === activeProvider?.id && model.kind === kind && model.enabled && model.available)
+    const preset = ARK_MODEL_PRESETS.find((model) => model.kind === kind && model.remoteModelId === existing?.remoteModelId)
+    setArkKind(kind)
+    setArkModelId(existing ? preset?.remoteModelId ?? 'custom' : ARK_MODEL_PRESETS.find((model) => model.kind === kind)?.remoteModelId ?? '')
+    setCustomArkId(existing && !preset ? existing.remoteModelId : '')
+    setCustomArkName(existing && !preset ? existing.displayName : '')
+    setCustomArkBasis(existing?.capabilityModelId ?? '')
+    setTestResult(null)
+  }
+
+  async function addArkModel(): Promise<void> {
+    if (!activeProvider || !selectedArkId || !selectedArkName || isDirty || (arkModelId === 'custom' && arkKind !== 'chat' && !customArkBasis)) return
+    setBusy('add-model')
+    try {
+      await onAddModel({ providerId: activeProvider.id, remoteModelId: selectedArkId, displayName: selectedArkName, kind: arkKind, ...(arkModelId === 'custom' && customArkBasis ? { capabilityModelId: customArkBasis } : {}) })
+    } finally { setBusy(null) }
+  }
+
+  async function updateArkCapability(): Promise<void> {
+    if (!addedArkModel || !capabilityChanged || isDirty) return
+    setBusy('update-capability')
+    try {
+      await onUpdateModel({ key: addedArkModel.key, displayName: addedArkModel.displayName, kind: addedArkModel.kind, capabilityModelId: customArkBasis || null })
+    } finally { setBusy(null) }
+  }
 
   async function save(): Promise<void> {
     if (!name.trim() || baseUrlError) return
     setBusy('save')
     const request = { name: name.trim(), adapterId, baseUrl: normalizedBaseUrl, ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}) }
-    const saved = creating
-      ? await onCreate(request)
-      : activeProvider
-        ? await onUpdate({ id: activeProvider.id, ...request })
-        : false
-    setBusy(null)
-    if (saved) { setApiKey(''); setShowKey(false); onSetCreating(false) }
+    try {
+      let saved = false
+      if (creating) {
+        const id = await onCreate(request)
+        saved = Boolean(id)
+        if (id) onSelect(id)
+      } else if (activeProvider) saved = await onUpdate({ id: activeProvider.id, ...request })
+      if (saved) { setApiKey(''); setShowKey(false); setTestResult(null); onSetCreating(false) }
+    } finally { setBusy(null) }
   }
 
   async function runProviderAction(action: 'test' | 'discover'): Promise<void> {
     if (!activeProvider) return
     setBusy(action)
-    if (action === 'test') setTestResult(await onTest(activeProvider.id))
-    else await onDiscover(activeProvider.id)
-    setBusy(null)
+    try {
+      if (action === 'test') setTestResult(await onTest(activeProvider.id, adapterId === 'volcengine' ? testArkModel?.key : undefined))
+      else await onDiscover(activeProvider.id)
+    } finally { setBusy(null) }
   }
 
   return (
     <div className="model-settings-view">
-      <header className="model-settings-header"><div><h2>API 服务</h2><p>服务实例可以自由新增、修改和删除；协议适配器决定实际请求格式。</p></div><button className="primary-button compact" onClick={() => onSetCreating(true)} type="button"><Plus size={15}/>新增服务</button></header>
+      <header className="model-settings-header"><div><h2>API 服务</h2><p>官方模型服务与自定义服务</p></div><button className="primary-button compact" onClick={() => onSetCreating(true)} type="button"><Plus size={15}/>新增服务</button></header>
       <div className="provider-workspace">
         <div className="provider-directory">
           {providers.map((provider) => <button className={provider.id === activeProviderId && !creating ? 'is-active' : ''} key={provider.id} onClick={() => onSelect(provider.id)} type="button"><span className="provider-mark">{provider.name.slice(0, 1).toUpperCase()}</span><span><strong>{provider.name}</strong><small>{adapterLabels[provider.adapterId]} · {provider.modelCount} 个模型</small></span><i className={provider.connectionStatus === 'connected' ? 'is-connected' : provider.connectionStatus === 'failed' ? 'is-failed' : ''}/></button>)}
-          {providers.length === 0 && <div className="model-empty"><Plug size={22}/><strong>还没有 API 服务</strong><p>新增服务后即可连接并获取模型。</p></div>}
+          {providers.length === 0 && <div className="model-empty"><Plug size={22}/><strong>还没有 API 服务</strong></div>}
         </div>
         <section className="provider-editor">
-          <div className="panel-title"><div><h3>{creating ? '新增 API 服务' : activeProvider?.name ?? '选择 API 服务'}</h3><p>{creating ? '选择协议适配器并填写服务地址' : activeProvider ? `${adapterLabels[activeProvider.adapterId]} · ${activeProvider.enabled ? '已启用' : '已停用'}` : '从左侧选择一个服务进行编辑'}</p></div>{activeProvider && <button aria-checked={activeProvider.enabled} className={activeProvider.enabled ? 'provider-toggle standalone is-enabled' : 'provider-toggle standalone'} disabled={Boolean(busy)} onClick={() => void onSetEnabled(activeProvider.id, !activeProvider.enabled)} role="switch" type="button"><span/></button>}</div>
+          <div className="panel-title"><div><h3>{creating ? '新增 API 服务' : activeProvider?.name ?? '选择 API 服务'}</h3><p>{creating ? '服务与凭证' : activeProvider ? `${adapterLabels[activeProvider.adapterId]} · ${activeProvider.enabled ? '已启用' : '已停用'}` : '尚未选择服务'}</p></div>{activeProvider && <button aria-checked={activeProvider.enabled} className={activeProvider.enabled ? 'provider-toggle standalone is-enabled' : 'provider-toggle standalone'} disabled={Boolean(busy)} onClick={() => void onSetEnabled(activeProvider.id, !activeProvider.enabled)} role="switch" type="button"><span/></button>}</div>
           {(creating || activeProvider) && <>
             <div className="provider-form-grid">
-              <label><span>服务名称</span><input disabled={Boolean(busy)} maxLength={100} onChange={(event) => setName(event.target.value)} placeholder="例如：团队中转站" value={name}/></label>
-              <label><span>协议适配器</span><select disabled={Boolean(busy)} onChange={(event) => { const next = event.target.value as ProviderAdapterId; setAdapterId(next); const defaultBaseUrl = defaultBaseUrlForAdapter(next); if (defaultBaseUrl) setBaseUrl(defaultBaseUrl) }} value={adapterId}>{Object.entries(adapterLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-              <label className="span-two"><span>Base URL</span><input aria-invalid={Boolean(baseUrlError)} disabled={Boolean(busy) || adapterId === 'openai'} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" value={baseUrl}/>{baseUrlError && <small className="field-error">{baseUrlError}</small>}</label>
-              <label className="span-two"><span>API Key</span><div className="password-field"><input autoComplete="off" disabled={Boolean(busy)} onChange={(event) => setApiKey(event.target.value)} placeholder={activeProvider?.hasApiKey ? '已安全保存，输入新密钥可覆盖' : 'sk-...'} type={showKey ? 'text' : 'password'} value={apiKey}/><button aria-label={showKey ? '隐藏 API Key' : '显示 API Key'} onClick={() => setShowKey(!showKey)} type="button">{showKey ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div></label>
+              <label><span>服务名称</span><input disabled={Boolean(busy)} maxLength={100} onChange={(event) => setName(event.target.value)} placeholder="例如：火山方舟" value={name}/></label>
+              <label><span>模型服务</span><select disabled={Boolean(busy)} onChange={(event) => {
+                const next = event.target.value as ProviderAdapterId
+                const presetName = adapterId === 'volcengine' ? '火山方舟' : adapterLabels[adapterId]
+                if (!name.trim() || name === presetName) setName(next === 'volcengine' ? '火山方舟' : adapterLabels[next])
+                setAdapterId(next)
+                setBaseUrl(defaultBaseUrlForAdapter(next) ?? '')
+              }} value={adapterId}>{Object.entries(adapterLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+              {adapterId === 'volcengine' ? <details className="span-two ark-advanced"><summary>高级设置</summary><label><span>接口地址</span><input aria-invalid={Boolean(baseUrlError)} disabled={Boolean(busy)} onChange={(event) => setBaseUrl(event.target.value)} value={baseUrl}/></label>{baseUrlError && <small className="field-error">{baseUrlError}</small>}</details>
+                : <label className="span-two"><span>Base URL</span><input aria-invalid={Boolean(baseUrlError)} disabled={Boolean(busy) || adapterId === 'openai'} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" value={baseUrl}/>{baseUrlError && <small className="field-error">{baseUrlError}</small>}</label>}
+              <label className="span-two"><span>{adapterId === 'volcengine' ? '火山方舟 API Key' : 'API Key'}</span><div className="password-field"><input autoComplete="off" disabled={Boolean(busy)} onChange={(event) => setApiKey(event.target.value)} placeholder={activeProvider?.hasApiKey ? '已安全保存，输入新密钥可覆盖' : adapterId === 'volcengine' ? '填写火山方舟控制台的 API Key' : 'sk-...'} type={showKey ? 'text' : 'password'} value={apiKey}/><button aria-label={showKey ? '隐藏 API Key' : '显示 API Key'} onClick={() => setShowKey(!showKey)} type="button">{showKey ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div></label>
             </div>
+            {adapterId === 'volcengine' && <div className="ark-console-actions"><button className="secondary-button compact" onClick={() => onOpenArkConsole('api-key')} type="button"><KeyRound size={14}/>获取 API Key<ExternalLink size={12}/></button><button className="secondary-button compact" onClick={() => onOpenArkConsole('models')} type="button"><ExternalLink size={14}/>开通模型</button></div>}
+            {adapterId === 'volcengine' && activeProvider && <div className="ark-model-picker">
+              <div aria-label="火山方舟模型类型" className="ark-model-tabs" role="tablist">{(['chat', 'image', 'video'] as const).map((kind) => { const Icon = kindMeta[kind].icon; return <button aria-selected={arkKind === kind} disabled={Boolean(busy) || isDirty} key={kind} onClick={() => selectArkKind(kind)} role="tab" type="button"><Icon size={14}/>{kind === 'chat' ? '对话 Seed' : kind === 'image' ? '图片 Seedream' : '视频 Seedance'}</button> })}</div>
+              <label><span>火山方舟{kindMeta[arkKind].label}模型</span><select aria-label="火山方舟模型" disabled={Boolean(busy) || isDirty} onChange={(event) => { setArkModelId(event.target.value); setTestResult(null) }} value={arkModelId}><optgroup label="当前型号">{arkPresets.filter((model) => !model.badge).map((model) => <option value={model.remoteModelId} key={model.remoteModelId}>{model.displayName}</option>)}</optgroup><optgroup label="历史型号">{arkPresets.filter((model) => model.badge).map((model) => <option value={model.remoteModelId} key={model.remoteModelId}>{model.displayName} · {model.badge}</option>)}</optgroup><option value="custom">自定义模型 / 接入点 ID</option></select></label>
+              {arkPreset?.badge && <div className="ark-model-lifecycle" role="status">{arkPreset.badge}{arkPreset.replacementModelId && ` · 建议型号：${arkPreset.replacementModelId}`}</div>}
+              {arkModelId === 'custom' && <><input aria-label="火山方舟模型 ID" disabled={Boolean(busy) || isDirty} maxLength={200} onChange={(event) => { setCustomArkId(event.target.value); setTestResult(null) }} placeholder="doubao-… 或 ep-…" value={customArkId}/><input aria-label="火山方舟模型名称" disabled={Boolean(busy) || isDirty} maxLength={200} onChange={(event) => setCustomArkName(event.target.value)} placeholder="模型名称" value={customArkName}/></>}
+              {arkModelId === 'custom' && <label><span>接口兼容型号</span><select aria-label="接口兼容型号" disabled={Boolean(busy) || isDirty} onChange={(event) => setCustomArkBasis(event.target.value)} value={customArkBasis}><option value="">未指定</option>{arkPresets.map((model) => <option key={model.remoteModelId} value={model.remoteModelId}>{model.displayName}{model.badge ? ` · ${model.badge}` : ''}</option>)}</select></label>}
+              <div className="ark-model-actions"><button className="secondary-button compact" disabled={Boolean(busy) || isDirty || !selectedArkId || !selectedArkName || Boolean(addedArkModel) || (arkModelId === 'custom' && arkKind !== 'chat' && !customArkBasis)} onClick={() => void addArkModel()} type="button"><Plus size={14}/>{addedArkModel ? '已添加' : '添加模型'}</button>{capabilityChanged && <button className="secondary-button compact" disabled={Boolean(busy) || isDirty} onClick={() => void updateArkCapability()} type="button"><Save size={14}/>更新兼容型号</button>}<button className="secondary-button compact" disabled={Boolean(busy) || isDirty || !activeProvider.enabled || !addedArkModel?.enabled || !addedArkModel.available || addedArkModel.kind !== arkKind} onClick={() => { if (addedArkModel) onUseModel(arkKind, addedArkModel.key) }} type="button"><Route size={14}/>设为默认{kindMeta[arkKind].label}模型</button></div>
+            </div>}
             {testResult && <div className={`connection-result ${testResult.connected ? 'is-success' : 'is-error'}`} role="status"><span>{testResult.connected ? testResult.message : testResult.error.message}</span>{testResult.latencyMs !== undefined && <small>{testResult.latencyMs} ms</small>}</div>}
             <div className="provider-config-actions">
               {activeProvider && <button className="text-danger-button" disabled={Boolean(busy)} onClick={async () => { if (!window.confirm(`确定删除“${activeProvider.name}”及其全部模型吗？`)) return; setBusy('remove'); await onRemove(activeProvider.id); setBusy(null) }} type="button"><Trash2 size={14}/>删除服务</button>}
               {activeProvider?.hasApiKey && <button className="secondary-button compact" disabled={Boolean(busy)} onClick={() => void onClearApiKey(activeProvider.id)} type="button"><KeyRound size={14}/>清除密钥</button>}
-              {activeProvider && <button className="secondary-button compact" disabled={Boolean(busy) || isDirty || !activeProvider.hasApiKey} onClick={() => void runProviderAction('test')} type="button">{busy === 'test' ? <LoaderCircle className="spin" size={14}/> : <Plug size={14}/>}测试连接</button>}
-              {activeProvider && <button className="secondary-button compact" disabled={Boolean(busy) || isDirty || !activeProvider.hasApiKey} onClick={() => void runProviderAction('discover')} type="button">{busy === 'discover' ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>}获取模型</button>}
+              {activeProvider && (adapterId !== 'volcengine' || arkKind === 'chat') && <button className="secondary-button compact" title={adapterId === 'volcengine' ? `向 ${testArkModel?.displayName ?? 'Seed 模型'} 发送简短消息，可能产生少量费用` : '测试连接'} disabled={Boolean(busy) || isDirty || !activeProvider.hasApiKey || (adapterId === 'volcengine' && !testArkModel)} onClick={() => void runProviderAction('test')} type="button">{busy === 'test' ? <LoaderCircle className="spin" size={14}/> : <Plug size={14}/>} {adapterId === 'volcengine' ? '测试对话' : '测试连接'}</button>}
+              {activeProvider && adapterId !== 'volcengine' && <button className="secondary-button compact" disabled={Boolean(busy) || isDirty || !activeProvider.hasApiKey} onClick={() => void runProviderAction('discover')} type="button">{busy === 'discover' ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>}获取模型</button>}
               <button className="primary-button compact" disabled={Boolean(busy) || !name.trim() || Boolean(baseUrlError) || !isDirty} onClick={() => void save()} type="button"><Save size={15}/>{busy === 'save' ? '保存中...' : '保存'}</button>
             </div>
           </>}
@@ -335,7 +419,7 @@ function ModelCatalogView({ models, onAdd, onRemove, onSetEnabled, onUpdate, pro
             <button aria-checked={model.enabled} aria-label={`${model.enabled ? '停用' : '启用'} ${model.displayName}`} className={model.enabled ? 'provider-toggle standalone is-enabled' : 'provider-toggle standalone'} disabled={busyKey === model.key} onClick={async () => { setBusyKey(model.key); await onSetEnabled(model.key, !model.enabled); setBusyKey(null) }} role="switch" type="button"><span/>{model.enabled && <Check className="visually-hidden" size={1}/>}</button>
           </div>
         })}
-        {visibleModels.length === 0 && <div className="model-empty"><Database size={22}/><strong>模型目录为空</strong><p>请先在 API 服务中保存配置并点击“获取模型”。</p></div>}
+        {visibleModels.length === 0 && <div className="model-empty"><Database size={22}/><strong>模型目录为空</strong></div>}
       </div>
     </div>
   )
@@ -360,7 +444,7 @@ function defaultBaseUrlForAdapter(adapterId: ProviderAdapterId): string | null {
   switch (adapterId) {
     case 'openai': return 'https://api.openai.com/v1'
     case 'apimart': return 'https://api.apimart.ai/v1'
-    case 'volcengine': return 'https://ark.cn-beijing.volces.com/api/v3'
+    case 'volcengine': return ARK_OFFICIAL_BASE_URL
     case 'minimax': return 'https://api.minimaxi.com/v1'
     case 'openai-sub2api': return null
   }

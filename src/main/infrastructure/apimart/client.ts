@@ -23,6 +23,7 @@ export class ApiMartRequestError extends Error {
     readonly code: ApiMartRequestErrorCode,
     message: string,
     readonly httpStatus?: number,
+    readonly canFallback = false,
   ) {
     super(message)
     this.name = 'ApiMartRequestError'
@@ -79,6 +80,18 @@ export async function submitApiMartMediaTask(request: Readonly<{
   const taskId = extractTaskId(created)
   if (!taskId) throw new ApiMartRequestError('INVALID_RESPONSE', 'API Mart 未返回任务 ID')
 
+  try {
+    return await pollApiMartMediaTask(request, taskId)
+  } catch (error) {
+    if (!(error instanceof ApiMartRequestError)) throw error
+    throw new ApiMartRequestError(error.code, error.message, error.httpStatus, false)
+  }
+}
+
+async function pollApiMartMediaTask(
+  request: Readonly<{ baseUrl: string; apiKey: string; resultKind: 'image' | 'video' }>,
+  taskId: string,
+): Promise<string> {
   const deadline = Date.now() + TASK_TIMEOUT_MS
   while (Date.now() < deadline) {
     const taskPayload = await requestJson(
@@ -181,8 +194,9 @@ async function requestJson(
     return payload
   } catch (error) {
     if (error instanceof ApiMartRequestError) throw error
-    if (controller.signal.aborted) throw new ApiMartRequestError('TIMEOUT', 'API Mart 请求超时')
-    throw new ApiMartRequestError('NETWORK', '无法连接 API Mart，请检查网络和接口地址')
+    const submissionWarning = options.method === 'POST' ? '；提交结果未确认，请先检查服务商任务记录，避免重复生成' : ''
+    if (controller.signal.aborted) throw new ApiMartRequestError('TIMEOUT', `API Mart 请求超时${submissionWarning}`)
+    throw new ApiMartRequestError('NETWORK', `无法连接 API Mart，请检查网络和接口地址${submissionWarning}`)
   } finally {
     clearTimeout(timeout)
   }
@@ -196,7 +210,7 @@ function throwForRemoteResponse(status: number, payload: Record<string, unknown>
     throw new ApiMartRequestError('AUTHENTICATION', message || 'API Mart API Key 无效或没有访问权限', remoteStatus)
   }
   if (remoteStatus === 402 || remoteStatus === 429) {
-    throw new ApiMartRequestError('RATE_LIMIT', message || 'API Mart 请求过于频繁或账户额度不足', remoteStatus)
+    throw new ApiMartRequestError('RATE_LIMIT', message || 'API Mart 请求过于频繁或账户额度不足', remoteStatus, true)
   }
   if (status >= 400 || (payloadCode !== null && payloadCode !== 200) || payload?.success === false) {
     throw new ApiMartRequestError('REMOTE', message || `API Mart 请求失败（HTTP ${status}）`, remoteStatus ?? status)

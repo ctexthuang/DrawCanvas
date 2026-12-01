@@ -224,6 +224,193 @@ try {
   assert.match(initialGenerator.subtitle, /2048/)
   assert.equal(initialGenerator.modelKey, undefined, 'New canvases must keep following the default route')
   console.log('PASS: new-canvas model defaults match custom-provider capabilities')
+
+  await page.evaluate(() => window.setRegressionDocument({
+    version: 1, id: 'video-reference-regression', name: 'Video reference', updatedAt: new Date().toISOString(),
+    viewport: { x: 30, y: 30, zoom: 1 }, nodes: [], connections: [],
+  }))
+  await page.locator('.canvas-node').waitFor({ state: 'detached' })
+  const dropVideo = async (urlOnly = false) => {
+    await page.evaluate(async (urlOnly) => {
+      const transfer = new DataTransfer()
+      if (urlOnly) transfer.setData('text/uri-list', 'https://video.example/sample.webm')
+      else {
+        const bytes = await (await fetch('/scripts/fixtures/video-reference.webm')).arrayBuffer()
+        transfer.items.add(new File([bytes], 'Reference.webm', { type: 'video/webm' }))
+      }
+      document.querySelector('.canvas-stage').dispatchEvent(new DragEvent('drop', {
+        bubbles: true, cancelable: true, dataTransfer: transfer, clientX: 260, clientY: 180,
+      }))
+    }, urlOnly)
+  }
+  await dropVideo()
+  const videoNode = page.locator('.node-video-reference').first()
+  await videoNode.waitFor()
+  assert.equal(await page.evaluate(() => window.regressionVideoImports[0].fileCount), 1)
+  const metadata = await page.evaluate(async () => {
+    const bytes = new Uint8Array(await (await fetch('/scripts/fixtures/video-reference.webm')).arrayBuffer())
+    const sample = await window.sampleRegressionVideo(bytes, new AbortController().signal)
+    const pixels = []
+    for (const frame of sample.frames) {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(frame.bytes).buffer], { type: 'image/jpeg' }))
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const context = canvas.getContext('2d')
+      context.drawImage(bitmap, 0, 0)
+      const data = context.getImageData(0, 0, canvas.width, canvas.height).data
+      let checksum = 0
+      for (let index = 0; index < data.length; index += 16) checksum += data[index]
+      pixels.push(checksum)
+      bitmap.close()
+    }
+    return { duration: sample.duration, timestamps: sample.frames.map((frame) => frame.timestamp), pixels }
+  })
+  assert.ok(Math.abs(metadata.duration - 4) < 0.15)
+  assert.ok(metadata.timestamps.length >= 3 && metadata.timestamps.at(-1) > 3.8)
+  assert.ok(new Set(metadata.pixels).size > 1, 'Sampled frames must show different points in the real video')
+  await page.evaluate(() => { window.regressionVideoFailure = true })
+  await videoNode.getByRole('button', { name: '反推提示词', exact: true }).click()
+  await videoNode.getByRole('alert').filter({ hasText: 'Simulated vision failure' }).waitFor()
+  assert.equal(await page.locator('.node-prompt').count(), 0)
+  await page.evaluate(() => { window.regressionVideoFailure = false })
+  await videoNode.getByRole('button', { name: '反推提示词', exact: true }).click()
+  await page.locator('.node-prompt').waitFor()
+  const videoResult = await page.evaluate(() => ({
+    node: window.regressionDocument.nodes.find((node) => node.type === 'video-reference'),
+    prompt: window.regressionDocument.nodes.find((node) => node.type === 'prompt'),
+    connections: window.regressionDocument.connections,
+    request: { modelKey: window.regressionVideoRequests.at(-1).modelKey, frameCount: window.regressionVideoRequests.at(-1).frames.length },
+  }))
+  assert.match(videoResult.prompt.subtitle, /cinematic/)
+  assert.equal(videoResult.node.videoAnalysisPrompt, videoResult.prompt.subtitle)
+  assert.equal(videoResult.connections[0].from, videoResult.node.id)
+  assert.equal(videoResult.connections[0].to, videoResult.prompt.id)
+  assert.equal(videoResult.request.modelKey, undefined, 'Default chat fallback must remain enabled')
+  await videoNode.getByLabel('视频分析模型').selectOption('test:vision')
+  await videoNode.getByRole('button', { name: '重新反推提示词', exact: true }).click()
+  await page.waitForFunction(() => window.regressionVideoRequests.at(-1).modelKey === 'test:vision' && window.regressionDocument.nodes.filter((node) => node.type === 'prompt').length === 2)
+  await dropVideo(true)
+  await page.waitForFunction(() => window.regressionVideoImports.length === 2)
+  assert.deepEqual(await page.evaluate(() => window.regressionVideoImports[1].urls), ['https://video.example/sample.webm'])
+  await page.evaluate(() => {
+    const transfer = new DataTransfer()
+    transfer.setData('text/plain', 'https://video.example/plain.webm\nhttps://video.example/second.mp4')
+    document.querySelector('.canvas-stage').dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: transfer, clientX: 260, clientY: 180,
+    }))
+  })
+  await page.waitForFunction(() => window.regressionVideoImports.length === 3)
+  assert.deepEqual(await page.evaluate(() => window.regressionVideoImports[2].urls), ['https://video.example/plain.webm', 'https://video.example/second.mp4'])
+  const ordinaryText = await page.evaluate(() => {
+    const transfer = new DataTransfer()
+    transfer.setData('text/plain', 'An ordinary prompt, not a video URL')
+    const event = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer })
+    document.querySelector('.canvas-stage').dispatchEvent(event)
+    return { prevented: event.defaultPrevented, imports: window.regressionVideoImports.length }
+  })
+  assert.deepEqual(ordinaryText, { prevented: false, imports: 3 })
+  await page.evaluate(() => { window.regressionVideoDelay = 700 })
+  await videoNode.getByRole('button', { name: '重新反推提示词', exact: true }).click()
+  await page.waitForFunction(() => window.regressionVideoRequests.length === 4)
+  await page.evaluate(() => window.setRegressionDocument({
+    version: 1, id: 'another-canvas', name: 'Another canvas', updatedAt: new Date().toISOString(),
+    viewport: { x: 0, y: 0, zoom: 1 }, nodes: [], connections: [],
+  }))
+  await page.waitForTimeout(900)
+  assert.equal(await page.evaluate(() => window.regressionDocument.nodes.length), 0, 'Late analysis must not write into another canvas')
+  console.log('PASS: video drop, timed frame pixels, reverse prompts, retry, fixed/default models, URL import and late-result isolation')
+
+  const resetReference = async () => {
+    await page.evaluate(() => window.setRegressionDocument({
+      version: 1, id: 'video-lifecycle', name: 'Video lifecycle', updatedAt: new Date().toISOString(),
+      viewport: { x: 30, y: 30, zoom: 1 }, connections: [],
+      nodes: [{ id: 'reference', type: 'video-reference', title: 'Reference', videoFileName: '12345678-1234-4123-8123-123456789abc.webm', x: 50, y: 50 }],
+    }))
+    await page.locator('article[data-node-id="reference"]').waitFor()
+  }
+  await resetReference()
+  await page.evaluate(() => {
+    window.regressionVideoDelay = 700
+    window.regressionVideoImportDelay = 400
+  })
+  await page.getByRole('button', { name: '反推提示词', exact: true }).click()
+  await page.waitForFunction(() => window.regressionVideoRequests.length === 5)
+  await page.evaluate(() => window.setRegressionCanvasVisible(false))
+  await page.waitForFunction(() => window.regressionDocument.nodes[0].generationStatus === 'failed', null, { timeout: 2000 })
+  await page.evaluate(() => window.setRegressionCanvasVisible(true))
+  await page.locator('article[data-node-id="reference"]').waitFor()
+  await page.waitForTimeout(800)
+  assert.equal(await page.locator('.node-prompt').count(), 0)
+  assert.equal(await page.getByRole('button', { name: '更换视频', exact: true }).isEnabled(), true)
+
+  await page.getByRole('button', { name: '更换视频', exact: true }).click()
+  await page.evaluate(() => window.setRegressionDocument({ ...window.regressionDocument, nodes: [], connections: [] }))
+  await page.waitForTimeout(600)
+  assert.equal(await page.evaluate(() => window.regressionDocument.nodes.length), 0, 'Finishing an import must not recreate a deleted target node')
+  await resetReference()
+  const importsBeforeRace = await page.evaluate(() => {
+    window.regressionVideoImportDelay = 650
+    return window.regressionVideoImports.length
+  })
+  await page.getByRole('button', { name: '更换视频', exact: true }).click()
+  await page.waitForFunction((count) => window.regressionVideoImports.length === count + 1, importsBeforeRace)
+  await page.evaluate(() => { window.regressionVideoImportDelay = 40 })
+  await page.getByRole('button', { name: '更换视频', exact: true }).click()
+  const newerFileName = `12345678-1234-4123-8123-${String(importsBeforeRace + 2).padStart(12, '0')}.webm`
+  await page.waitForFunction((fileName) => window.regressionDocument.nodes[0].videoFileName === fileName, newerFileName)
+  await page.waitForTimeout(800)
+  assert.equal(await page.evaluate(() => window.regressionDocument.nodes[0].videoFileName), newerFileName, 'An older import must not overwrite a newer replacement')
+  await page.evaluate(() => window.setRegressionDocument({
+    ...window.regressionDocument,
+    nodes: window.regressionDocument.nodes.map((node) => ({ ...node, generationStatus: 'generating' })),
+  }))
+  await page.waitForFunction(() => window.regressionDocument.nodes[0].generationStatus === 'failed')
+  console.log('PASS: interrupted analysis recovers its status and deleted import targets remain deleted')
+
+  await page.evaluate(() => window.setRegressionDocument({
+    version: 1, id: 'video-reference-count', name: 'Reference count', updatedAt: new Date().toISOString(),
+    viewport: { x: 20, y: 20, zoom: 1 },
+    nodes: [
+      { id: 'video-prompt', type: 'prompt', title: 'Prompt', subtitle: 'A cinematic scene', x: 0, y: 0 },
+      { id: 'video-generator', type: 'video', title: 'Video', modelKey: 'test-ark:doubao-seedance-2-5-260628', x: 380, y: 0, height: 650 },
+      ...Array.from({ length: 13 }, (_, index) => ({ id: `reference-${index}`, type: 'image', title: `Reference ${index}`, imageFileName: `ref-${index}.png`, x: -600, y: index * 300 })),
+    ],
+    connections: [
+      { id: 'prompt-video', from: 'video-prompt', to: 'video-generator' },
+      ...Array.from({ length: 13 }, (_, index) => ({ id: `reference-link-${index}`, from: `reference-${index}`, to: 'video-generator' })),
+    ],
+  }))
+  const videoGenerator = page.locator('article[data-node-id="video-generator"]')
+  await videoGenerator.getByRole('button', { name: '生成视频', exact: true }).click()
+  await page.waitForFunction(() => window.regressionNotifications.at(-1)?.includes('12 张参考图'))
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests.length), 0, 'Do not silently truncate 13 references into a paid 12-image request')
+  await page.evaluate(() => window.setRegressionDocument({
+    ...window.regressionDocument,
+    nodes: window.regressionDocument.nodes.filter((node) => node.id !== 'reference-12'),
+    connections: window.regressionDocument.connections.filter((connection) => connection.from !== 'reference-12'),
+  }))
+  await videoGenerator.getByRole('button', { name: '生成视频', exact: true }).click()
+  await page.waitForFunction(() => window.regressionVideoGenerationRequests.length === 1)
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests[0].referenceImageFileNames.length), 12)
+  await videoGenerator.getByRole('combobox', { name: /^模型/ }).selectOption('test-ark:doubao-seedance-2-0-260128')
+  await videoGenerator.getByRole('button', { name: '生成视频', exact: true }).click()
+  await page.waitForFunction(() => window.regressionNotifications.at(-1)?.includes('9 张参考图'))
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests.length), 1)
+  await videoGenerator.getByRole('combobox', { name: /^模型/ }).selectOption('test-mini:MiniMax-H3')
+  await videoGenerator.getByRole('button', { name: '生成视频', exact: true }).click()
+  await page.waitForFunction(() => window.regressionNotifications.at(-1)?.includes('9 张参考图'))
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests.length), 1)
+  await videoGenerator.getByRole('combobox', { name: /^模型/ }).selectOption('test-mini:MiniMax-Hailuo-2.3')
+  await videoGenerator.getByRole('button', { name: '生成视频', exact: true }).click()
+  await page.waitForFunction(() => window.regressionNotifications.at(-1)?.includes('1 张参考图'))
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests.length), 1)
+  await videoGenerator.getByRole('combobox', { name: /^模型/ }).selectOption('')
+  await videoGenerator.getByRole('button', { name: '生成视频', exact: true }).click()
+  await page.waitForFunction(() => window.regressionVideoGenerationRequests.length === 2)
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests[1].modelKey), undefined, 'Default routing must remain enabled to find a compatible fallback')
+  assert.equal(await page.evaluate(() => window.regressionVideoGenerationRequests[1].referenceImageFileNames.length), 12)
+  console.log('PASS: plain-text video links import without intercepting ordinary text; excessive references stop before generation instead of truncating')
   assert.deepEqual(errors, [])
   console.log(`PASS: no browser exceptions; screenshots in ${outputDirectory}`)
 } finally {

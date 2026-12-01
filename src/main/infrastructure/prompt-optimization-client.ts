@@ -45,6 +45,7 @@ export class PromptOptimizationClientError extends Error {
 export type TextGenerationMessage = Readonly<{
   role: 'user' | 'assistant'
   content: string
+  images?: ReadonlyArray<Readonly<{ url: string; label: string }>>
 }>
 
 export async function optimizePromptWithModel(
@@ -112,7 +113,7 @@ export async function generateTextWithModel(
         throw new PromptOptimizationClientError('RATE_LIMIT', message || '请求过于频繁或账户额度不足，请稍后重试')
       }
       if (!response.ok || remoteStatus !== 200) {
-        if (hasNextAttempt && shouldTryNextEndpoint(profile, response.status)) continue
+        if (hasNextAttempt && shouldTryNextEndpoint(response.status)) continue
         throw new PromptOptimizationClientError(
           'REMOTE',
           message || `对话模型请求失败（HTTP ${remoteStatus}）`,
@@ -165,7 +166,7 @@ function requestAttempts(
           stream: false,
           messages: [
             { role: 'system', content: instructions },
-            ...messages,
+            ...messages.map((message) => imageMessageContent(message, 'chat-completions')),
           ],
         },
       })
@@ -181,7 +182,7 @@ function requestAttempts(
         body: {
           model,
           instructions,
-          input: messages,
+          input: messages.map((message) => imageMessageContent(message, 'responses')),
           store: false,
         },
       })
@@ -201,13 +202,30 @@ function requestAttempts(
           model,
           messages: [
             { role: 'system', content: instructions },
-            ...messages,
+            ...messages.map((message) => imageMessageContent(message, 'chat-completions')),
           ],
         },
       })
     }
   }
   return attempts
+}
+
+function imageMessageContent(message: TextGenerationMessage, kind: 'responses' | 'chat-completions'): Readonly<Record<string, unknown>> {
+  if (!message.images?.length) return { role: message.role, content: message.content }
+  const text = (value: string) => ({ type: kind === 'responses' ? 'input_text' : 'text', text: value })
+  return {
+    role: message.role,
+    content: [
+      text(message.content),
+      ...message.images.flatMap((image) => [
+        text(image.label),
+        kind === 'responses'
+          ? { type: 'input_image', image_url: image.url, detail: 'high' }
+          : { type: 'image_url', image_url: { url: image.url, detail: 'high' } },
+      ]),
+    ],
+  }
 }
 
 async function readLimitedBody(response: Response): Promise<Uint8Array> {
@@ -305,8 +323,8 @@ function unwrapApiMartPayload(payload: unknown | null): unknown | null {
   return isRecord(payload) && isRecord(payload.data) ? payload.data : payload
 }
 
-function shouldTryNextEndpoint(profile: PromptOptimizationClientProfile, httpStatus: number): boolean {
-  return profile !== 'apimart' || httpStatus === 404 || httpStatus === 405
+function shouldTryNextEndpoint(httpStatus: number): boolean {
+  return httpStatus === 404 || httpStatus === 405
 }
 
 function sanitizeRemoteMessage(value: string): string {
