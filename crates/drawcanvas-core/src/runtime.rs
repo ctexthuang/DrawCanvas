@@ -6,8 +6,9 @@
 
 use crate::atomic::{AtomicWriteError, NewWriteError, WritePolicy};
 use crate::layout::NativeLayout;
-use crate::managed::{ManagedFile, ManagedRoot};
+use crate::managed::{DirectoryListing, ManagedDirectory, ManagedFile, ManagedRoot};
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -64,6 +65,37 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 pub(crate) trait Storage: Send + Sync {
+    /// Remove only one managed project whose bytes still match confirmation.
+    /// `None` confirms an already absent entry, never removes a newly present one.
+    fn remove_document(
+        &self,
+        _file: &ManagedFile,
+        _expected: Option<&[u8]>,
+    ) -> Result<(), AtomicWriteError> {
+        Err(AtomicWriteError::BeforeReplace(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "存储未提供项目删除能力",
+        )))
+    }
+
+    fn export_document(&self, _path: &Path, _bytes: &[u8]) -> Result<(), AtomicWriteError> {
+        Err(AtomicWriteError::BeforeReplace(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "存储未提供文件导出能力",
+        )))
+    }
+
+    fn list_files(
+        &self,
+        _directory: ManagedDirectory,
+        _max_entries: usize,
+    ) -> io::Result<DirectoryListing> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "存储未提供目录读取能力",
+        ))
+    }
+
     /// Bounded read of one managed file through its anchored directory.
     fn read_bounded(&self, file: &ManagedFile, max_bytes: u64) -> io::Result<Vec<u8>>;
 
@@ -114,6 +146,26 @@ impl FileStorage {
 }
 
 impl Storage for FileStorage {
+    fn remove_document(
+        &self,
+        file: &ManagedFile,
+        expected: Option<&[u8]>,
+    ) -> Result<(), AtomicWriteError> {
+        self.root.remove_document(file, expected)
+    }
+
+    fn export_document(&self, path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
+        self.root.export_document(path, bytes)
+    }
+
+    fn list_files(
+        &self,
+        directory: ManagedDirectory,
+        max_entries: usize,
+    ) -> io::Result<DirectoryListing> {
+        self.root.list_files(directory, max_entries)
+    }
+
     fn read_bounded(&self, file: &ManagedFile, max_bytes: u64) -> io::Result<Vec<u8>> {
         self.root.read_file(file, max_bytes)
     }

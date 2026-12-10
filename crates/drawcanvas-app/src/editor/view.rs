@@ -25,12 +25,12 @@ use ely_core::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, Context, Div, Entity,
-    FocusHandle, Focusable, Hsla, Image, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
-    Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Task, Window, WindowBounds, WindowOptions, canvas, div, fill, img,
-    outline, point, px, rgb, size,
+    AnyElement, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context, Div,
+    Entity, ExternalPaths, FocusHandle, Focusable, Hsla, Image, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement,
+    PathBuilder, Pixels, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, WindowBounds,
+    WindowOptions, canvas, div, fill, img, outline, point, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -44,7 +44,8 @@ use super::app_shell::{
     AppPage, PRIMARY_NAV, SETTINGS_NAV, SIDEBAR_WIDTH, clock_icon, page_icon, workspace_icon,
 };
 use super::commands::{
-    BackendError, EditorBackend, EditorCommand, GenerationRow, UnavailableBackend,
+    BackendError, EditorBackend, EditorCommand, FolderImageAction, GenerationRow,
+    MAX_FOLDER_IMAGES, UnavailableBackend, is_importable_image,
 };
 use super::core_backend::{CoreBackend, InitializedCore};
 use super::flow::{EditorFlow, EventRoute, FinalizeRefusal, TextActivity, TextSignal};
@@ -53,14 +54,19 @@ use super::generation::{
     effective_size, model_block_reason, model_choices, plan_rows, reference_images,
     reuse_candidates, size_choices, template_for_model, validate_generation_request,
 };
+use super::input_frame::{TextSpace, text_frame};
 use super::model::{
     BackendEvent, BackendMode, BackendResult, CatalogSnapshotView, CloseGate, DocumentView,
     GenerationBatchResult, GenerationReadyRow, ModelConfigView, ModelEdit, ModelKindView,
-    ProviderEdit, SaveView, TaskFailureView, TaskStateView, TaskUpdateView, TaskView, TextCommit,
+    ProviderEdit, RecentProjectView, SaveView, TaskFailureView, TaskStateView, TaskUpdateView,
+    TaskView, TextCommit,
 };
 use super::model_panel::{
     ConfigRequestKind, ConfigRoute, ConfigScope, ModelForm, ModelPanel, PanelAction, ProviderForm,
     edit_action, model_key, save_action, validate_model, validate_provider,
+};
+use super::recent_projects::{
+    AccessFailure, PendingAccess, PendingDeletion, RecentProjects, modified_label,
 };
 use super::scene::{HANDLE_HIT_RADIUS, NODE_MIN_SIZE, Scene};
 
@@ -74,6 +80,91 @@ const PORT_HIT_RADIUS: f32 = 10.0;
 /// Merge continuous wheel/pan viewport changes before they enter the core
 /// revision; the document revision should not grow once per wheel tick.
 const VIEWPORT_MERGE_MS: u64 = 300;
+
+#[derive(Clone)]
+enum GraphAction {
+    History {
+        redo: bool,
+    },
+    Copy {
+        nodes: Vec<String>,
+    },
+    Paste {
+        marker: String,
+        at: Point,
+    },
+    Group {
+        nodes: Vec<String>,
+    },
+    FolderImage {
+        node: String,
+        expected_files: Vec<String>,
+        index: usize,
+        action: FolderImageAction,
+    },
+    ImportImages {
+        target: ImageImportTarget,
+        /// None starts the picker after ordinary drafts/in-flight edits settle.
+        sources: Option<Vec<PathBuf>>,
+    },
+}
+
+#[derive(Clone)]
+enum ImageImportTarget {
+    Folder {
+        node: String,
+        expected_files: Vec<String>,
+    },
+    Image {
+        node: String,
+        expected_file: Option<String>,
+    },
+}
+
+impl ImageImportTarget {
+    fn node(&self) -> &str {
+        match self {
+            Self::Folder { node, .. } | Self::Image { node, .. } => node,
+        }
+    }
+}
+
+fn can_group_images(scene: &Scene, selection: &[String]) -> bool {
+    let nodes: Vec<_> = scene
+        .nodes
+        .iter()
+        .filter(|node| selection.contains(&node.id))
+        .collect();
+    nodes.len() == selection.len()
+        && nodes.len() >= 2
+        && nodes
+            .iter()
+            .all(|node| node.type_key == "image" && node.image_file.is_some())
+        && nodes
+            .iter()
+            .filter_map(|node| node.image_file.as_ref())
+            .collect::<BTreeSet<_>>()
+            .len()
+            >= 2
+}
+
+fn suggested_export_name(name: &str) -> String {
+    let name: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "\\/:*?\"<>|".contains(ch) {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    format!(
+        "{}.drawcanvas",
+        if name.is_empty() { "Untitled" } else { &name }
+    )
+}
 
 /// View-side decision for one graph result: only a real core revision change
 /// re-arms the save timeline. `affectedNodeIds` cannot be used because
@@ -360,7 +451,7 @@ fn explicit_picker_fallback_label(key: &str, config: Option<&ModelConfigView>) -
     }
 }
 
-/// One entry of the original 12-type add-node menu (icon + title + description).
+/// One entry of the main version's add-node menu (icon + title + description).
 #[derive(Clone, Copy)]
 struct NodeTypeEntry {
     key: &'static str,
@@ -381,7 +472,7 @@ impl NodeTypeEntry {
     }
 }
 
-const NODE_TYPE_MENU: [NodeTypeEntry; 12] = [
+const NODE_TYPE_MENU: [NodeTypeEntry; 13] = [
     NodeTypeEntry {
         key: "prompt",
         label: "提示词",
@@ -460,6 +551,13 @@ const NODE_TYPE_MENU: [NodeTypeEntry; 12] = [
         app_icon: None,
     },
     NodeTypeEntry {
+        key: "video-reference",
+        label: "视频素材",
+        description: "导入视频并反推提示词",
+        icon: IconName::Video,
+        app_icon: None,
+    },
+    NodeTypeEntry {
         key: "audio",
         label: "语音",
         description: "将文本合成为本地语音",
@@ -490,6 +588,11 @@ struct Editor {
     needs_save: bool,
     save_warning: bool,
     revision: Option<u64>,
+    history_depths: (u8, u8),
+    graph_action_intent: Option<GraphAction>,
+    graph_action_request: Option<u64>,
+    clipboard_marker: Option<String>,
+    clipboard_target: Point,
     scheduler: SaveScheduler,
     /// Document id/name of the last successful create/import, used by the
     /// authoritative Home card after the canvas page is left.
@@ -530,8 +633,13 @@ struct Editor {
     /// Monotonic origin for the scheduler's millisecond clock.
     origin: Instant,
     dialog_open: bool,
+    export_waiting: bool,
+    export_request: Option<u64>,
+    export_directory: PathBuf,
+    export_feedback: Option<FileFeedback>,
     /// The app shell route; the initial page is Home like the React app.
     page: AppPage,
+    recent_projects: RecentProjects,
     /// The single explicit navigation intent (§6.1).
     nav: Option<NavIntent>,
     next_nav_id: u64,
@@ -561,6 +669,7 @@ struct Editor {
     add_menu_open: bool,
     /// Right-click add menu position in canvas space.
     context_menu: Option<Point>,
+    context_selection: bool,
     /// Last measured window content width, used for the original responsive
     /// sidebar/page padding breakpoints (≤1240: 222/13/28, else 248/16/42).
     shell_width: f32,
@@ -591,6 +700,12 @@ struct TextEditor {
     activity: TextActivity,
     _subscription: Subscription,
     _activity: Subscription,
+}
+
+struct FileFeedback {
+    message: SharedString,
+    retry: bool,
+    expires_at: Option<u64>,
 }
 
 /// Minimum spacing between task advances, measured on the editor's monotonic
@@ -801,6 +916,11 @@ impl Editor {
             needs_save: false,
             save_warning: false,
             revision: None,
+            history_depths: (0, 0),
+            graph_action_intent: None,
+            graph_action_request: None,
+            clipboard_marker: None,
+            clipboard_target: Point::new(300.0, 240.0),
             scheduler,
             last_document_id: None,
             last_document_name: String::new(),
@@ -823,7 +943,15 @@ impl Editor {
             model_form: None,
             origin: Instant::now(),
             dialog_open: false,
+            export_waiting: false,
+            export_request: None,
+            export_directory: std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
+            export_feedback: None,
             page: AppPage::Home,
+            recent_projects: RecentProjects::default(),
             nav: None,
             next_nav_id: 0,
             orphan_candidates: BTreeSet::new(),
@@ -841,6 +969,7 @@ impl Editor {
             tool: CanvasTool::Select,
             add_menu_open: false,
             context_menu: None,
+            context_selection: false,
             shell_width: 1440.0,
             _dialog_task: None,
             _poll_task: poll,
@@ -855,6 +984,9 @@ impl Editor {
         self.generation_config.reset();
         self.generation_intent = None;
         self.generation_picker = None;
+        self.recent_projects = RecentProjects::default();
+        self.export_waiting = false;
+        self.export_request = None;
         if let Some(panel) = &mut self.model_panel {
             panel.config_request = None;
             panel.catalog_request = None;
@@ -878,6 +1010,257 @@ impl Editor {
         if self.session_open {
             self.request_generation_config(true);
         }
+        self.request_recent_projects();
+        cx.notify();
+    }
+
+    fn request_recent_projects(&mut self) {
+        if self.recent_projects.request.is_some() {
+            return;
+        }
+        match self.backend.submit(EditorCommand::ListDocuments) {
+            Ok(request) => self.recent_projects.request = Some(request),
+            Err(BackendError::NotConnected) => {
+                self.recent_projects.error = Some(String::from("最近项目尚未就绪，请稍后重试"))
+            }
+            Err(BackendError::Rejected { message, .. }) => {
+                self.recent_projects.error = Some(message)
+            }
+        }
+    }
+
+    fn show_project_feedback(&mut self, message: impl Into<SharedString>) {
+        self.export_feedback = Some(FileFeedback {
+            message: message.into(),
+            retry: false,
+            expires_at: Some(self.now_ms().saturating_add(2400)),
+        });
+    }
+
+    fn record_recent_access(&mut self, document_id: String, opened: bool) {
+        if self
+            .recent_projects
+            .access_requests
+            .values()
+            .any(|pending| pending.document_id == document_id && pending.opened == opened)
+        {
+            return;
+        }
+        match self.backend.submit(EditorCommand::RecordDocumentAccess {
+            document_id: document_id.clone(),
+            opened,
+        }) {
+            Ok(request) => {
+                self.recent_projects.access_requests.insert(
+                    request,
+                    PendingAccess {
+                        document_id,
+                        opened,
+                    },
+                );
+            }
+            Err(_) => {
+                self.recent_projects.access_failures.insert(
+                    document_id,
+                    AccessFailure {
+                        opened,
+                        message: String::from("最近访问记录未提交，可在文件页重试（画布不受影响）"),
+                    },
+                );
+            }
+        }
+    }
+
+    fn request_delete_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent_projects.menu = None;
+        if self
+            .recent_projects
+            .delete_unconfirmed
+            .as_ref()
+            .is_some_and(|project| project.document_id != id)
+        {
+            self.recent_projects.delete_error =
+                Some(String::from("请先确认上一次删除状态，再删除其他项目"));
+            cx.notify();
+            return;
+        }
+        if self.page != AppPage::Home
+            || self.dialog_open
+            || self.nav.is_some()
+            || self.recent_projects.delete_request.is_some()
+            || self.export_waiting
+            || self.export_request.is_some()
+        {
+            self.show_project_feedback("请先完成当前文件操作，再删除项目");
+            cx.notify();
+            return;
+        }
+        let Some(project) = self
+            .recent_projects
+            .listing
+            .as_ref()
+            .and_then(|listing| {
+                listing
+                    .projects
+                    .iter()
+                    .find(|project| project.document_id == id)
+            })
+            .cloned()
+        else {
+            self.recent_projects.delete_error =
+                Some(String::from("项目列表已变化，请重新读取后确认"));
+            cx.notify();
+            return;
+        };
+        let current = self.flow.document_id() == Some(id);
+        if current
+            && (self.needs_save
+                || self.save_warning
+                || self.flow.in_flight_current() > 0
+                || self.flow.viewport().dirty()
+                || self.text_protection(cx).0
+                || self.text_pending()
+                || self.scheduler.is_saving()
+                || self.flow.pending_save().is_some())
+        {
+            self.recent_projects.delete_error = Some(String::from(
+                "当前画布有未保存或未确认内容，请先返回画布保存后再删除",
+            ));
+            cx.notify();
+            return;
+        }
+        let epoch = self.document_epoch;
+        let revision = current.then_some(self.revision).flatten();
+        let message = format!("确定删除“{}”吗？", project.name);
+        let receiver = window.prompt(
+            gpui::PromptLevel::Warning,
+            &message,
+            Some(if project.external_file {
+                "Draw Canvas 数据目录中的项目文件会被删除；外部项目文件只会从最近列表移除。"
+            } else {
+                "自动保存的画布数据会被删除，此操作不可撤销。"
+            }),
+            &[
+                gpui::PromptButton::cancel("取消"),
+                gpui::PromptButton::ok("删除项目"),
+            ],
+            cx,
+        );
+        self.dialog_open = true;
+        self._dialog_task = Some(cx.spawn(async move |this, cx| {
+            let answer = receiver.await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.dialog_open = false;
+                if answer != Ok(1) {
+                    editor.show_project_feedback("已取消删除项目");
+                    cx.notify();
+                    return;
+                }
+                if editor.document_epoch != epoch
+                    || editor.page != AppPage::Home
+                    || (current
+                        && (editor.flow.document_id() != Some(project.document_id.as_str())
+                            || editor.revision != revision
+                            || editor.needs_save
+                            || editor.save_warning
+                            || editor.flow.in_flight_current() > 0
+                            || editor.text_protection(cx).0
+                            || editor.text_pending()
+                            || editor.flow.viewport().dirty()))
+                {
+                    editor.recent_projects.delete_error =
+                        Some(String::from("画布状态已变化，项目未删除，请重新确认"));
+                    cx.notify();
+                    return;
+                }
+                editor.submit_project_deletion(project, revision, false);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn submit_project_deletion(
+        &mut self,
+        project: RecentProjectView,
+        expected_revision: Option<u64>,
+        confirm_absence: bool,
+    ) {
+        if self.recent_projects.delete_request.is_some() {
+            return;
+        }
+        match self.backend.submit(EditorCommand::DeleteDocument {
+            document_id: project.document_id.clone(),
+            file_sha256: project.file_sha256.clone(),
+            external_sha256: project.external_sha256.clone(),
+            expected_revision,
+            confirm_absence,
+        }) {
+            Ok(request_id) => {
+                self.recent_projects.delete_request = Some(PendingDeletion {
+                    request_id,
+                    project,
+                    source_epoch: self.flow.session_epoch(),
+                });
+                self.recent_projects.delete_error = None;
+            }
+            Err(_) => {
+                self.recent_projects.delete_error =
+                    Some(String::from("删除未执行：核心尚未就绪，请重试"))
+            }
+        }
+    }
+
+    fn request_open_recent(&mut self, document_id: String, cx: &mut Context<Self>) {
+        self.recent_projects.menu = None;
+        if self
+            .recent_projects
+            .delete_unconfirmed
+            .as_ref()
+            .is_some_and(|project| project.document_id == document_id)
+        {
+            self.show_project_feedback("请先确认上一次删除状态，再打开这个项目");
+            cx.notify();
+            return;
+        }
+        if self.dialog_open || self.recent_projects.delete_request.is_some() {
+            self.show_project_feedback("请先完成或取消当前文件操作");
+            cx.notify();
+            return;
+        }
+        if self.session_open && self.last_document_id.as_ref() == Some(&document_id) {
+            self.open_home_recent(cx);
+            return;
+        }
+        if self.refuse_hidden_model_input(cx, "打开最近项目")
+            || self.dialog_open
+            || !self.begin_nav(NavAction::Open)
+        {
+            cx.notify();
+            return;
+        }
+        if let Some(nav) = &mut self.nav {
+            nav.phase = NavPhase::Preparing;
+        }
+        self.status = SharedString::from("正在打开最近项目…");
+        match self.backend.submit(EditorCommand::PrepareDocument {
+            intent_id: self.nav_id().unwrap_or_default(),
+            source: super::commands::PrepareSource::Managed { document_id },
+        }) {
+            Ok(request) => {
+                self.flow.note_submitted(request);
+                if let Some(nav) = &mut self.nav {
+                    nav.prepare_request = Some(request);
+                }
+            }
+            Err(error) => {
+                self.cancel_nav("打开最近项目未执行：当前画布保留");
+                self.problem = Some(Problem {
+                    text: SharedString::from(format!("无法打开最近项目：{error:?}")),
+                    retry_save: false,
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -885,6 +1268,16 @@ impl Editor {
     /// window until the core confirms `closed`. The OS intent participates in
     /// the single-intent rule instead of a separate flag.
     fn on_os_close_request(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.graph_action_intent.is_some() || self.graph_action_request.is_some() {
+            self.show_project_feedback("正在处理画布操作，完成后再关闭窗口");
+            cx.notify();
+            return false;
+        }
+        if self.dialog_open || self.recent_projects.delete_request.is_some() {
+            self.show_project_feedback("请先完成或取消当前文件操作，再关闭窗口");
+            cx.notify();
+            return false;
+        }
         // Model configuration is app state: it must keep the window even when no
         // canvas document is open. Show the panel so the user can resolve it.
         if let Some(reason) = self.model_close_blocker(cx) {
@@ -951,8 +1344,17 @@ impl Editor {
     /// Starts the one explicit intent. A second, different intent while one is
     /// active is refused instead of silently replacing the first (§6.1).
     fn begin_nav(&mut self, action: NavAction) -> bool {
+        if self.graph_action_intent.is_some() || self.graph_action_request.is_some() {
+            self.show_project_feedback("正在处理画布操作，完成后再切换画布");
+            return false;
+        }
         if self.frozen_for_close() {
             self.status = SharedString::from("关闭已进入最终阶段：新的导航未开始");
+            return false;
+        }
+        if self.export_waiting || self.dialog_open || self.recent_projects.delete_request.is_some()
+        {
+            self.status = SharedString::from("文件操作正在进行：完成或取消后再切换画布");
             return false;
         }
         if let Some(existing) = &self.nav {
@@ -1310,6 +1712,7 @@ impl Editor {
         }
         self.nav = None;
         self.page = AppPage::Home;
+        self.request_recent_projects();
         self.apply_page_theme(cx);
         self.focus_root(cx);
         self.status = SharedString::from("已返回文件（画布会话保留，可随时继续编辑）");
@@ -1347,6 +1750,10 @@ impl Editor {
             return;
         }
         if nav.candidate_id.is_none() {
+            return;
+        }
+        if self.session_open && nav.candidate_id.as_deref() == self.flow.document_id() {
+            self.adopt_candidate(cx);
             return;
         }
         if self.session_open {
@@ -1426,6 +1833,23 @@ impl Editor {
 
     /// Submits one command and returns its request id when accepted.
     fn submit(&mut self, command: EditorCommand) -> Option<u64> {
+        if self.graph_action_request.is_some() && Self::is_mutable_command(&command) {
+            self.show_project_feedback("正在处理画布操作，请等待完成");
+            return None;
+        }
+        if !matches!(
+            command,
+            EditorCommand::MoveGraphHistory { .. }
+                | EditorCommand::CopyNodes { .. }
+                | EditorCommand::PasteNodes { .. }
+                | EditorCommand::GroupImages { .. }
+                | EditorCommand::EditFolderImage { .. }
+                | EditorCommand::ImportFolderImages { .. }
+                | EditorCommand::ImportImageNode { .. }
+        ) && Self::is_mutable_command(&command)
+        {
+            self.graph_action_intent = None;
+        }
         if self.frozen_for_close() && Self::is_mutable_command(&command) {
             self.status = SharedString::from(
                 "关闭已进入最终阶段：本次操作未执行（窗口等待核心确认，编辑输入已冻结）",
@@ -1533,6 +1957,130 @@ impl Editor {
         }
         self.scheduler.request_retry();
         self.save_now();
+    }
+
+    fn request_export(&mut self, cx: &mut Context<Self>) {
+        if self.graph_action_intent.is_some() || self.graph_action_request.is_some() {
+            self.show_project_feedback("正在处理画布操作，完成后再保存文件");
+            cx.notify();
+            return;
+        }
+        if !self.session_open || self.frozen_for_close() || self.nav.is_some() {
+            self.status = SharedString::from("当前无法保存文件：请先打开画布并完成导航");
+            return;
+        }
+        if self.dialog_open || self.export_waiting || self.export_request.is_some() {
+            self.status = SharedString::from("保存文件正在进行，请等待完成或取消");
+            return;
+        }
+        if self.text_protection(cx).1 {
+            self.show_export_feedback("输入法组合中：先上屏再保存文件", false);
+            cx.notify();
+            return;
+        }
+        self.export_feedback = None;
+        self.commit_text(cx);
+        if self.text_protection(cx).0 && !self.text_pending() {
+            self.show_export_feedback("文本未能提交：草稿保留，请重试保存文件", true);
+            cx.notify();
+            return;
+        }
+        self.export_waiting = true;
+        self.status = SharedString::from("保存文件：正在确认文本与画布位置…");
+        self.drive_export(cx);
+        cx.notify();
+    }
+
+    fn show_export_feedback(&mut self, message: &'static str, retry: bool) {
+        self.status = SharedString::from(message);
+        self.export_feedback = Some(FileFeedback {
+            message: self.status.clone(),
+            retry,
+            expires_at: (!retry).then(|| self.now_ms().saturating_add(2400)),
+        });
+    }
+
+    /// Drain accepted edits before opening the native save panel. Export is
+    /// independent of autosave: a successful copy cannot clear a save warning.
+    fn drive_export(&mut self, cx: &mut Context<Self>) {
+        if !self.export_waiting {
+            return;
+        }
+        if !self.session_open || self.frozen_for_close() || self.text_protection(cx).1 {
+            self.export_waiting = false;
+            self.show_export_feedback("画布或输入状态已变化：保存文件已取消", false);
+            cx.notify();
+            return;
+        }
+        if self.text_pending() || self.flow.in_flight_current() > 0 {
+            return;
+        }
+        if self.text_protection(cx).0 {
+            self.export_waiting = false;
+            self.show_export_feedback("文本尚未提交：保存文件已取消，草稿保留", true);
+            cx.notify();
+            return;
+        }
+        if self.flow.viewport().dirty() {
+            if !self.flush_viewport() {
+                self.export_waiting = false;
+                self.show_export_feedback("画布位置未能提交：保存文件已取消，可重试", true);
+                cx.notify();
+            }
+            return;
+        }
+        self.export_waiting = false;
+        self.dialog_open = true;
+        let epoch = self.document_epoch;
+        let document_id = self.flow.document_id().map(str::to_owned);
+        let name = suggested_export_name(&self.document_name);
+        let receiver = cx.prompt_for_new_path(&self.export_directory, Some(&name));
+        self.status = SharedString::from("请选择项目文件的保存位置…");
+        self._dialog_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = receiver.await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.dialog_open = false;
+                if editor.document_epoch != epoch
+                    || editor.flow.document_id().map(str::to_owned) != document_id
+                    || !editor.session_open
+                    || editor.frozen_for_close()
+                    || editor.text_protection(cx).0
+                {
+                    editor
+                        .show_export_feedback("画布或文本已变化：保存文件已取消，内容保留", false);
+                    cx.notify();
+                    return;
+                }
+                match outcome {
+                    Ok(Ok(Some(mut target))) => {
+                        if target.extension().is_none() {
+                            target.set_extension("drawcanvas");
+                        }
+                        if let Some(parent) = target.parent() {
+                            editor.export_directory = parent.to_owned();
+                        }
+                        match editor
+                            .backend
+                            .submit(EditorCommand::ExportDocument { target })
+                        {
+                            Ok(request) => {
+                                editor.export_request = Some(request);
+                                editor.flow.note_submitted(request);
+                                editor.status = SharedString::from("正在保存项目文件…");
+                            }
+                            Err(_) => editor
+                                .show_export_feedback("保存文件未执行：核心尚未就绪，请重试", true),
+                        }
+                    }
+                    Ok(Ok(None)) => editor.show_export_feedback("已取消保存文件", false),
+                    Ok(Err(_)) | Err(_) => {
+                        editor.show_export_feedback("无法打开保存面板，请重试", true)
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Records a local pan. The merged `set_viewport` enters the core revision
@@ -1834,20 +2382,30 @@ impl Editor {
         cx.notify();
     }
 
-    /// Asks the core once for every visible managed image that is not cached.
+    /// Folder media also feeds generator previews while the folder is folded.
+    /// Keep reads bounded and use the same managed-media capability as images.
     fn ensure_images(&mut self) -> bool {
         let mut missing = BTreeSet::new();
         for node in &self.scene.nodes {
-            if let Some(file) = &node.image_file
-                && !self.images.contains_key(file)
-                && !self.image_requests.contains(file)
-                && !self.image_errors.contains_key(file)
-            {
-                missing.insert(file.clone());
+            let files = node.image_file.iter().chain(
+                node.image_files
+                    .iter()
+                    .filter(|_| node.type_key == "reference-folder"),
+            );
+            for file in files {
+                if !self.images.contains_key(file)
+                    && !self.image_requests.contains(file)
+                    && !self.image_errors.contains_key(file)
+                {
+                    missing.insert(file.clone());
+                }
             }
         }
         let mut submitted = false;
-        for file in missing {
+        for file in missing
+            .into_iter()
+            .take(16usize.saturating_sub(self.image_requests.len()))
+        {
             self.image_requests.insert(file.clone());
             if self.submit_quiet(EditorCommand::ReadImage {
                 file_name: file.clone(),
@@ -1876,7 +2434,7 @@ impl Editor {
     /// Binds the inline editor to the selected prompt/note node, committing the
     /// previous draft first. IME/key handling stays inside Ely `TextInput`.
     fn sync_text_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.frozen_for_close() {
+        if self.frozen_for_close() || self.graph_action_request.is_some() {
             // The queued core close already committed this draft; no new
             // editor may bind while the window waits for `Closed`.
             return;
@@ -1903,20 +2461,14 @@ impl Editor {
             return;
         };
         let initial = text.clone();
-        // §12: the React textarea has a node-bounded visible area and scrolls
-        // inside it. Bind the TextInput's measured rows to the node's actual
-        // height instead of letting 8+ content lines grow the field past its
-        // parent frame. The same entity still owns draft/preedit/selection/caret;
-        // only its visible row budget is bounded (header/strip/body/frame
-        // paddings subtracted, 16px world line height, max 12 as before).
-        let visible_rows = self.scene.node(&node_id).map_or(6, |node| {
-            let available = (node.rect.h - 45.0 - 2.0 - 16.0 - 14.0).max(16.0);
-            ((available / 16.0).floor() as usize).clamp(1, 12)
-        });
+        // Rows describe intrinsic content measurement. The frame adapter
+        // supplies the actual available size on every layout, including
+        // resize/zoom changes while this same entity owns a draft or preedit.
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
-                .multi_line(visible_rows, visible_rows)
+                .multi_line(6, 12)
                 .max_len(20_000)
+                .label("提示词或便签内容")
                 .placeholder("输入提示词或便签内容（失焦或 ⌘Enter 应用）");
             input.set_text(text, cx);
             input
@@ -1966,6 +2518,9 @@ impl Editor {
     /// a successful core result (see `confirm_pending_text`); a composition is
     /// never sent, and a pending commit is never submitted twice.
     fn commit_text(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.graph_action_request.is_some() {
+            return false;
+        }
         if self.frozen_for_close() {
             self.status = SharedString::from("关闭已进入最终阶段：文本已提交，不能继续编辑");
             return false;
@@ -2025,6 +2580,7 @@ impl Editor {
     }
 
     fn fail_pending_text(&mut self, request_id: u64, code: &str, message: &str) {
+        self.graph_action_intent = None;
         let Some(editor) = self.text_editor.as_mut() else {
             return;
         };
@@ -2050,6 +2606,11 @@ impl Editor {
     /// callback cannot revive it because only the close path re-enters
     /// `Waiting`. Finalizing is frozen, so no new signal may appear there.
     fn note_text_signal(&mut self, signal: TextSignal, cx: &mut Context<Self>) {
+        self.graph_action_intent = None;
+        if self.export_waiting {
+            self.show_export_feedback("文本发生新的编辑：保存文件已取消，内容保留", false);
+        }
+        self.export_waiting = false;
         self.abort_generation_for_text_edit();
         // The signal already means "an edit happened"; cancel even when the
         // buffer has returned to the committed text (composition cancelled or
@@ -2124,6 +2685,11 @@ impl Editor {
     /// method). The intent gate is taken immediately; a composition refuses the
     /// action before any node or U9 exists.
     fn begin_generation(&mut self, source: String, cx: &mut Context<Self>) {
+        if self.graph_action_request.is_some() || self.graph_action_intent.is_some() {
+            self.show_project_feedback("正在处理画布操作，完成后再生成");
+            cx.notify();
+            return;
+        }
         if self.frozen_for_close() {
             self.status = SharedString::from("关闭已进入最终阶段：生成未开始");
             return;
@@ -2646,10 +3212,21 @@ impl Editor {
     /// Drains worker results and runs the viewport/save timeline. Called every 50 ms.
     fn on_tick(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
+        if self
+            .export_feedback
+            .as_ref()
+            .and_then(|feedback| feedback.expires_at)
+            .is_some_and(|expires| self.now_ms() >= expires)
+        {
+            self.export_feedback = None;
+            changed = true;
+        }
         while let Some(event) = self.backend.poll_event() {
             self.apply_event(event, cx);
             changed = true;
         }
+        self.drive_graph_action(cx);
+        self.drive_export(cx);
         self.drive_generation_intent(cx);
         // §4: at most one advance is requested per ≥250 ms while authoritative
         // tasks are active. This runs on Home too (same session, no page reset).
@@ -2704,6 +3281,139 @@ impl Editor {
 
     fn apply_event(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
         let request_id = event.request_id;
+        if self.graph_action_request == Some(request_id) {
+            self.graph_action_request = None;
+            self.set_text_input_enabled(!self.frozen_for_close(), cx);
+        }
+        if let Some(pending) = self.recent_projects.access_requests.remove(&request_id) {
+            // Root-scoped, explicit target: a canvas epoch change must not
+            // drop a completed access record for the previously opened file.
+            let result = match event.result {
+                BackendResult::DocumentAccessRecorded {
+                    document_id,
+                    durability,
+                } if document_id == pending.document_id => {
+                    if durability == super::model::DurabilityView::Synced {
+                        Ok(())
+                    } else {
+                        Err(String::from(
+                            "最近访问记录已写入，但持久化未确认，请在文件页重试（画布不受影响）",
+                        ))
+                    }
+                }
+                BackendResult::Failed { message, .. } => Err(format!("{message}；可在文件页重试")),
+                _ => Err(String::from("最近访问返回了不匹配的结果，请在文件页重试")),
+            };
+            match result {
+                Ok(()) => {
+                    self.recent_projects
+                        .access_failures
+                        .remove(&pending.document_id);
+                }
+                Err(message) => {
+                    self.recent_projects.access_failures.insert(
+                        pending.document_id,
+                        AccessFailure {
+                            opened: pending.opened,
+                            message,
+                        },
+                    );
+                }
+            }
+            // Invalidate a listing captured before this metadata publication.
+            self.recent_projects.request = None;
+            if self.page == AppPage::Home {
+                self.request_recent_projects();
+            }
+            cx.notify();
+            return;
+        }
+        if self
+            .recent_projects
+            .delete_request
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.request_id == request_id && pending.source_epoch == event.session_epoch
+            })
+        {
+            let pending = self
+                .recent_projects
+                .delete_request
+                .take()
+                .expect("owned deletion");
+            match event.result {
+                BackendResult::DocumentDeleted {
+                    document_id,
+                    session_closed,
+                    durability,
+                } if document_id == pending.project.document_id => {
+                    self.recent_projects.access_failures.remove(&document_id);
+                    self.recent_projects
+                        .access_requests
+                        .retain(|_, request| request.document_id != document_id);
+                    if session_closed && self.flow.document_id() == Some(document_id.as_str()) {
+                        self.retire_document(
+                            event
+                                .resulting_epoch
+                                .unwrap_or_else(|| event.session_epoch.saturating_add(1)),
+                        );
+                    }
+                    if self.last_document_id.as_deref() == Some(&document_id) {
+                        self.last_document_id = None;
+                        self.last_document_name.clear();
+                    }
+                    self.recent_projects.request = None;
+                    if let Some(listing) = &mut self.recent_projects.listing {
+                        let before = listing.projects.len();
+                        listing
+                            .projects
+                            .retain(|project| project.document_id != document_id);
+                        listing.readable_count = listing
+                            .readable_count
+                            .saturating_sub(before - listing.projects.len());
+                    }
+                    if durability == super::model::DurabilityView::Synced {
+                        self.recent_projects.delete_unconfirmed = None;
+                        self.show_project_feedback("最近项目已删除");
+                    } else {
+                        self.recent_projects.delete_error =
+                            Some(String::from(if pending.project.external_sha256.is_some() {
+                                "最近项目删除尚未完全确认；外部原文件保留，请确认删除状态"
+                            } else {
+                                "受管项目文件已移除，但删除的持久化未确认，请确认删除状态"
+                            }));
+                        self.recent_projects.delete_unconfirmed = Some(pending.project);
+                    }
+                    self.request_recent_projects();
+                }
+                BackendResult::Failed { message, .. } => {
+                    self.recent_projects.delete_error = Some(message);
+                    self.request_recent_projects();
+                    if self.session_open {
+                        let _ = self.submit_task_command(EditorCommand::RefreshTasks);
+                    }
+                }
+                _ => {
+                    self.recent_projects.delete_error =
+                        Some(String::from("删除结果不匹配，请重新读取项目状态"))
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self.export_request == Some(request_id) {
+            self.export_request = None;
+        }
+        if self.recent_projects.request == Some(request_id) {
+            let result = match event.result {
+                BackendResult::DocumentsListed { listing } => Ok(listing),
+                BackendResult::Failed { code, message } => Err(format!("{code} · {message}")),
+                _ => Err(String::from("最近项目返回了不匹配的结果")),
+            };
+            self.recent_projects.accept(request_id, result);
+            cx.notify();
+            return;
+        }
         let label = event.label;
         // §4: a reply for our own advance always releases the slot, even when it
         // is stale/unknown, so a session switch cannot strand the driver. It
@@ -2773,7 +3483,27 @@ impl Editor {
             }
         }
         match event.result {
+            BackendResult::DocumentAccessRecorded { .. } => {}
+            BackendResult::DocumentDeleted { .. } => {}
+            BackendResult::DocumentsListed { .. } => {}
+            BackendResult::DocumentExported { durability } => match durability {
+                super::model::DurabilityView::Synced => {
+                    self.show_export_feedback("项目文件已导出", false);
+                    if let Some(id) = self.flow.document_id() {
+                        self.record_recent_access(id.to_owned(), false);
+                    }
+                }
+                super::model::DurabilityView::Unknown
+                | super::model::DurabilityView::BestEffort => {
+                    self.show_export_feedback(
+                        "项目文件已写入，但耐久性未确认，请重试保存文件",
+                        true,
+                    );
+                }
+            },
             BackendResult::Opened { document } => {
+                self.clipboard_marker = None;
+                self.clipboard_target = Point::new(300.0, 240.0);
                 let epoch = event
                     .resulting_epoch
                     .unwrap_or_else(|| event.session_epoch.saturating_add(1));
@@ -2820,12 +3550,38 @@ impl Editor {
                 self.generation_picker = None;
                 let _ = self.submit_task_command(EditorCommand::RefreshTasks);
                 self.request_generation_config(true);
+                self.record_recent_access(document.document_id, true);
+            }
+            BackendResult::GraphCopied { marker, count } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(marker.clone()));
+                let confirmed = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_ref()
+                    == Some(&marker);
+                self.clipboard_marker = confirmed.then_some(marker);
+                self.context_menu = None;
+                self.focus_root(cx);
+                self.show_project_feedback(if confirmed {
+                    format!("已复制 {count} 个节点")
+                } else {
+                    String::from("无法写入系统剪贴板，请重试复制")
+                });
             }
             BackendResult::GraphApplied {
                 document,
                 changed,
                 affected,
             } => {
+                if changed && matches!(label, "撤销" | "重做") {
+                    self.text_editor = None;
+                    self.canvas.clear_selection();
+                    self.selected_connection = None;
+                    self.context_menu = None;
+                    self.add_menu_open = false;
+                    self.focus_root(cx);
+                    self.show_project_feedback(format!("已{label}"));
+                }
                 self.apply_session(&document);
                 self.scene = Scene::from_document(&document);
                 self.scene.viewport = self.canvas.viewport;
@@ -2843,6 +3599,49 @@ impl Editor {
                     && let Some(id) = affected.first()
                 {
                     self.canvas.select_only(id);
+                }
+                if changed && label == "粘贴节点" {
+                    self.text_editor = None;
+                    self.selected_connection = None;
+                    self.canvas.selection = affected.clone();
+                    self.focus_root(cx);
+                    self.show_project_feedback(format!("已粘贴 {} 个节点", affected.len()));
+                }
+                if changed && label == "组成参考图文件夹" {
+                    self.text_editor = None;
+                    self.selected_connection = None;
+                    self.canvas.selection = affected.clone();
+                    self.context_menu = None;
+                    self.focus_root(cx);
+                    let count = affected
+                        .first()
+                        .and_then(|id| self.scene.node(id))
+                        .map_or(0, |node| node.image_files.len());
+                    self.show_project_feedback(format!("已将 {count} 张图片组成参考图文件夹"));
+                }
+                if changed && matches!(label, "前移参考图" | "后移参考图" | "移出参考图")
+                {
+                    self.focus_root(cx);
+                    self.show_project_feedback(if label == "移出参考图" {
+                        "已移出参考图"
+                    } else {
+                        "参考图顺序已更新"
+                    });
+                }
+                if changed && label == "导入节点图片" {
+                    self.text_editor = None;
+                    self.selected_connection = None;
+                    self.canvas.selection = affected.clone();
+                    self.focus_root(cx);
+                    self.show_project_feedback(format!("已导入 {} 张本地参考图", affected.len()));
+                }
+                if changed && label == "添加参考图" {
+                    self.focus_root(cx);
+                    let count = affected
+                        .first()
+                        .and_then(|id| self.scene.node(id))
+                        .map_or(0, |node| node.image_files.len());
+                    self.show_project_feedback(format!("参考图文件夹现有 {count} 张图片"));
                 }
                 // Only the latest submitted viewport request, with no newer
                 // local touch, may move the saved snapshot.
@@ -2962,31 +3761,7 @@ impl Editor {
                 let epoch = event
                     .resulting_epoch
                     .unwrap_or_else(|| event.session_epoch.saturating_add(1));
-                self.flow.note_closed(epoch);
-                self.document_epoch += 1;
-                self.save_after_text = false;
-                self.text_editor = None;
-                self.session_open = false;
-                self.document_name.clear();
-                self.scene = Scene::empty(self.canvas.viewport);
-                self.canvas.clear_selection();
-                self.images.clear();
-                self.image_requests.clear();
-                self.image_errors.clear();
-                self.needs_save = false;
-                self.save_warning = false;
-                self.revision = None;
-                self.scheduler = SaveScheduler::new();
-                self.scheduler.attach_dirty(self.now_ms(), false);
-                self.discard_armed = false;
-                self.tasks = None;
-                self.task_operation_error = None;
-                self.task_tasks_error = None;
-                self.task_document_error = None;
-                self.task_driver = TaskDriver::default();
-                self.generation_config.reset();
-                self.generation_intent = None;
-                self.generation_picker = None;
+                self.retire_document(epoch);
                 let action = self.nav.as_ref().map(|nav| nav.action);
                 match action {
                     Some(NavAction::OsClose) => {
@@ -3035,7 +3810,13 @@ impl Editor {
                             nav.candidate_id = Some(candidate_id);
                             nav.phase = NavPhase::WaitingClose;
                         }
-                        if self.session_open {
+                        if self.session_open
+                            && self
+                                .nav
+                                .as_ref()
+                                .and_then(|nav| nav.candidate_id.as_deref())
+                                != self.flow.document_id()
+                        {
                             self.status = SharedString::from(format!(
                                 "候选画布“{}”已准备：保存并关闭当前画布后采用（失败保留当前画布）",
                                 document.name
@@ -3070,6 +3851,31 @@ impl Editor {
                     self.candidate_cleanup = None;
                 }
                 self.status = SharedString::from("候选画布已释放（当前画布会话未改动）");
+            }
+            BackendResult::CurrentDocumentReused {
+                intent_id,
+                document_id,
+            } => {
+                self.flow.clear_opening(request_id);
+                let owned = self.nav.as_ref().is_some_and(|nav| {
+                    nav.id == intent_id
+                        && nav.adopt_request == Some(request_id)
+                        && nav.source_epoch == self.document_epoch
+                        && self.flow.document_id() == Some(document_id.as_str())
+                });
+                if owned {
+                    self.clear_nav_silently();
+                    let changed_page = self.page != AppPage::Canvas;
+                    self.page = AppPage::Canvas;
+                    if changed_page {
+                        self.apply_page_theme(cx);
+                        self.focus_root(cx);
+                    }
+                    self.record_recent_access(document_id, true);
+                    self.show_project_feedback("已回到当前画布");
+                    self.status =
+                        SharedString::from("已回到当前画布（保留当前编辑与自动保存副本）");
+                }
             }
             BackendResult::GenerationBatchCreated { batch } => {
                 let batch = *batch;
@@ -3112,6 +3918,25 @@ impl Editor {
                 }
             }
             BackendResult::Failed { code, message } => {
+                if matches!(label, "撤销" | "重做" | "添加参考图" | "导入节点图片") {
+                    self.show_project_feedback(format!("{label}失败：{message}"));
+                }
+                if !config_event {
+                    if self.export_waiting {
+                        self.show_export_feedback(
+                            "修改未能提交：保存文件已取消，内容保留，请重试",
+                            true,
+                        );
+                    }
+                    self.export_waiting = false;
+                }
+                if label == "保存文件" {
+                    self.export_feedback = Some(FileFeedback {
+                        message: SharedString::from(format!("保存文件失败：{code} · {message}")),
+                        retry: true,
+                        expires_at: None,
+                    });
+                }
                 self.flow.clear_opening(request_id);
                 let generation_config_failed = self.generation_config.note_failed(request_id);
                 if generation_config_failed && self.generation_intent.is_some() {
@@ -3231,10 +4056,393 @@ impl Editor {
         self.drive_navigation(cx);
     }
 
+    fn retire_document(&mut self, epoch: u64) {
+        self.flow.note_closed(epoch);
+        self.document_epoch += 1;
+        self.save_after_text = false;
+        self.text_editor = None;
+        self.session_open = false;
+        self.document_name.clear();
+        self.scene = Scene::empty(self.canvas.viewport);
+        self.canvas.clear_selection();
+        self.images.clear();
+        self.image_requests.clear();
+        self.image_errors.clear();
+        self.needs_save = false;
+        self.save_warning = false;
+        self.revision = None;
+        self.history_depths = (0, 0);
+        self.graph_action_intent = None;
+        self.graph_action_request = None;
+        self.clipboard_marker = None;
+        self.scheduler = SaveScheduler::new();
+        self.scheduler.attach_dirty(self.now_ms(), false);
+        self.discard_armed = false;
+        self.tasks = None;
+        self.task_operation_error = None;
+        self.task_tasks_error = None;
+        self.task_document_error = None;
+        self.task_driver = TaskDriver::default();
+        self.generation_config.reset();
+        self.generation_intent = None;
+        self.generation_picker = None;
+    }
+
     fn apply_session(&mut self, document: &DocumentView) {
         self.revision = Some(document.session.revision);
         self.needs_save = document.session.needs_save;
         self.save_warning = document.session.save_warning;
+        self.history_depths = (document.session.undo_depth, document.session.redo_depth);
+    }
+
+    fn history_available(&self) -> bool {
+        self.session_open
+            && self.page == AppPage::Canvas
+            && !self.frozen_for_close()
+            && !self.dialog_open
+            && self.nav.is_none()
+            && !self.export_waiting
+            && self.export_request.is_none()
+            && self.generation_intent.is_none()
+            && !self.tasks.as_ref().is_some_and(|tasks| {
+                tasks.iter().any(|task| {
+                    matches!(task.state, TaskStateView::Queued | TaskStateView::Running)
+                        || task.repair_required
+                        || task.durability_warning
+                })
+            })
+    }
+
+    fn request_graph_history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if !self.history_available()
+            || self.graph_action_request.is_some()
+            || self.graph_action_intent.is_some()
+            || self.canvas.drag.is_active()
+        {
+            self.show_project_feedback("请先完成当前输入、生成或文件操作，再撤销／重做");
+            cx.notify();
+            return;
+        }
+        let (dirty, composing) = self.text_protection(cx);
+        if composing || (redo && dirty) {
+            self.show_project_feedback("请先完成输入法组合并应用文本，再重做或撤销");
+            cx.notify();
+            return;
+        }
+        self.graph_action_intent = Some(GraphAction::History { redo });
+        self.drive_graph_action(cx);
+        cx.notify();
+    }
+
+    fn request_graph_clipboard(&mut self, paste: bool, cx: &mut Context<Self>) {
+        if !self.history_available()
+            || self.graph_action_request.is_some()
+            || self.graph_action_intent.is_some()
+            || self.canvas.drag.is_active()
+        {
+            self.show_project_feedback("请先完成当前画布操作，再复制或粘贴");
+            cx.notify();
+            return;
+        }
+        if self.text_protection(cx).1 {
+            self.show_project_feedback("请先完成输入法组合，再复制或粘贴节点");
+            cx.notify();
+            return;
+        }
+        let action = if paste {
+            let Some(marker) = self.clipboard_marker.clone() else {
+                return;
+            };
+            if cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_ref()
+                != Some(&marker)
+            {
+                self.clipboard_marker = None;
+                self.show_project_feedback("剪贴板内容已更改，请重新复制节点");
+                cx.notify();
+                return;
+            }
+            GraphAction::Paste {
+                marker,
+                at: self.clipboard_target,
+            }
+        } else {
+            if self.canvas.selection.is_empty() {
+                return;
+            }
+            GraphAction::Copy {
+                nodes: self.canvas.selection.clone(),
+            }
+        };
+        self.graph_action_intent = Some(action);
+        self.drive_graph_action(cx);
+        cx.notify();
+    }
+
+    fn request_group_images(&mut self, cx: &mut Context<Self>) {
+        if !can_group_images(&self.scene, &self.canvas.selection) {
+            self.show_project_feedback("请选中至少 2 张不同的已生成或已导入图片");
+        } else if !self.history_available()
+            || self.graph_action_request.is_some()
+            || self.graph_action_intent.is_some()
+            || self.canvas.drag.is_active()
+        {
+            self.show_project_feedback("请先完成当前输入、生成或文件操作，再组成文件夹");
+        } else if self.text_protection(cx).1 {
+            self.show_project_feedback("请先完成输入法组合，再组成文件夹");
+        } else {
+            self.graph_action_intent = Some(GraphAction::Group {
+                nodes: self.canvas.selection.clone(),
+            });
+            self.drive_graph_action(cx);
+        }
+        cx.notify();
+    }
+
+    fn request_folder_image(
+        &mut self,
+        node: String,
+        expected_files: Vec<String>,
+        index: usize,
+        action: FolderImageAction,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.history_available()
+            || self.graph_action_request.is_some()
+            || self.graph_action_intent.is_some()
+            || self.canvas.drag.is_active()
+        {
+            self.show_project_feedback("请先完成当前输入、生成或文件操作，再编辑参考图");
+        } else if self.text_protection(cx).1 {
+            self.show_project_feedback("请先完成输入法组合，再编辑参考图");
+        } else if !self.scene.node(&node).is_some_and(|folder| {
+            folder.type_key == "reference-folder"
+                && folder.image_files == expected_files
+                && index < folder.image_files.len()
+        }) {
+            self.show_project_feedback("参考图列表已更改，请按当前列表重新操作");
+        } else {
+            self.graph_action_intent = Some(GraphAction::FolderImage {
+                node,
+                expected_files,
+                index,
+                action,
+            });
+            self.drive_graph_action(cx);
+        }
+        cx.notify();
+    }
+
+    fn request_folder_import(
+        &mut self,
+        node: String,
+        expected_files: Vec<String>,
+        sources: Option<Vec<PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_node_images(
+            ImageImportTarget::Folder {
+                node,
+                expected_files,
+            },
+            sources,
+            cx,
+        );
+    }
+
+    fn request_node_images(
+        &mut self,
+        target: ImageImportTarget,
+        sources: Option<Vec<PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.scene.node(target.node());
+        let matches = match (&target, current) {
+            (ImageImportTarget::Folder { expected_files, .. }, Some(node)) => {
+                node.type_key == "reference-folder" && node.image_files == *expected_files
+            }
+            (ImageImportTarget::Image { expected_file, .. }, Some(node)) => {
+                node.type_key == "image"
+                    && node.image_file == *expected_file
+                    && !matches!(
+                        node.generation_status.as_deref(),
+                        Some("queued" | "generating")
+                    )
+            }
+            _ => false,
+        };
+        if !self.history_available()
+            || self.graph_action_request.is_some()
+            || self.graph_action_intent.is_some()
+            || self.canvas.drag.is_active()
+        {
+            self.show_project_feedback("请先完成当前输入、生成或文件操作，再导入图片");
+        } else if self.text_protection(cx).1 {
+            self.show_project_feedback("请先完成输入法组合，再导入图片");
+        } else if !matches {
+            self.show_project_feedback("目标图片或参考图列表已变化，请重新选择图片");
+        } else if matches!(&target,ImageImportTarget::Folder {expected_files,..} if expected_files.len() >= MAX_FOLDER_IMAGES)
+        {
+            self.show_project_feedback("已达到 50 张上限");
+        } else {
+            self.graph_action_intent = Some(GraphAction::ImportImages { target, sources });
+            self.drive_graph_action(cx);
+        }
+        cx.notify();
+    }
+
+    fn pick_node_images(&mut self, target: ImageImportTarget, cx: &mut Context<Self>) {
+        self.dialog_open = true;
+        let epoch = self.document_epoch;
+        let document_id = self.flow.document_id().map(str::to_owned);
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            // GPUI maps prompt to the native confirmation button, not a title.
+            prompt: Some(SharedString::from("导入图片")),
+        });
+        self._dialog_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = receiver.await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.dialog_open = false;
+                if editor.document_epoch != epoch
+                    || editor.flow.document_id().map(str::to_owned) != document_id
+                {
+                    editor.show_project_feedback("画布已变化：本次图片导入已取消");
+                } else {
+                    editor.focus_root(cx);
+                    match outcome {
+                        Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                            editor.request_node_images(target, Some(paths), cx)
+                        }
+                        Ok(Ok(_)) => editor.show_project_feedback("已取消导入图片"),
+                        Ok(Err(_)) | Err(_) => {
+                            editor.show_project_feedback("无法打开图片选择窗口，请重试")
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn drop_folder_images(
+        &mut self,
+        node: String,
+        expected_files: Vec<String>,
+        paths: &ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
+        let mut sources: Vec<_> = paths
+            .0
+            .iter()
+            .filter(|path| is_importable_image(path))
+            .take(MAX_FOLDER_IMAGES + 1)
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            self.show_project_feedback("支持拖入 PNG、JPG、JPEG、WEBP 图片");
+            cx.notify();
+            return;
+        }
+        if sources.len() > MAX_FOLDER_IMAGES {
+            sources.truncate(MAX_FOLDER_IMAGES);
+            self.show_project_feedback("本次将导入前 50 张图片");
+        }
+        self.request_folder_import(node, expected_files, Some(sources), cx);
+    }
+
+    fn drive_graph_action(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.graph_action_intent.clone() else {
+            return;
+        };
+        if !self.history_available() {
+            self.graph_action_intent = None;
+            return;
+        }
+        let (dirty, composing) = self.text_protection(cx);
+        if composing {
+            self.graph_action_intent = None;
+            return;
+        }
+        if self.text_pending() {
+            return;
+        }
+        if dirty {
+            if !self.commit_text(cx) {
+                self.graph_action_intent = None;
+            }
+            return;
+        }
+        if self.flow.in_flight_current() > 0 {
+            return;
+        }
+        self.graph_action_intent = None;
+        let command = match action {
+            GraphAction::History { redo } => EditorCommand::MoveGraphHistory { redo },
+            GraphAction::Copy { nodes } => EditorCommand::CopyNodes { nodes },
+            GraphAction::Group { nodes } => EditorCommand::GroupImages { nodes },
+            GraphAction::ImportImages {
+                target,
+                sources: Some(sources),
+            } => match target {
+                ImageImportTarget::Folder {
+                    node,
+                    expected_files,
+                } => EditorCommand::ImportFolderImages {
+                    node,
+                    expected_files,
+                    sources,
+                },
+                ImageImportTarget::Image {
+                    node,
+                    expected_file,
+                } => EditorCommand::ImportImageNode {
+                    node,
+                    expected_file,
+                    sources,
+                },
+            },
+            GraphAction::ImportImages {
+                target,
+                sources: None,
+            } => {
+                self.pick_node_images(target, cx);
+                return;
+            }
+            GraphAction::FolderImage {
+                node,
+                expected_files,
+                index,
+                action,
+            } => EditorCommand::EditFolderImage {
+                node,
+                expected_files,
+                index,
+                action,
+            },
+            GraphAction::Paste { marker, at } => {
+                if cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_ref()
+                    != Some(&marker)
+                {
+                    self.clipboard_marker = None;
+                    self.show_project_feedback("剪贴板内容已更改，请重新复制节点");
+                    return;
+                }
+                EditorCommand::PasteNodes { marker, at }
+            }
+        };
+        if let Some(request) = self.submit(command) {
+            self.graph_action_request = Some(request);
+            self.set_text_input_enabled(false, cx);
+        }
     }
 
     fn on_save_result(&mut self, request_id: u64, save: SaveView) {
@@ -3406,6 +4614,12 @@ impl Editor {
     /// or is held until the close gate confirms Closed; cancel/failure keeps
     /// the current canvas and clears the intent.
     fn prompt_for_document(&mut self, cx: &mut Context<Self>) {
+        if self.recent_projects.delete_unconfirmed.is_some() {
+            self.cancel_nav("请先确认上一次删除状态，再打开项目文件");
+            self.show_project_feedback("请先确认上一次删除状态，再打开项目文件");
+            cx.notify();
+            return;
+        }
         if self.frozen_for_close() {
             self.status = SharedString::from("关闭已进入最终阶段：打开未执行");
             self.cancel_nav("打开未执行：画布保留");
@@ -3524,6 +4738,9 @@ impl Editor {
             return;
         }
         if self.session_open {
+            if let Some(id) = self.flow.document_id() {
+                self.record_recent_access(id.to_owned(), true);
+            }
             self.page = AppPage::Canvas;
             self.apply_page_theme(cx);
             self.focus_root(cx);
@@ -4452,6 +5669,10 @@ impl Editor {
 
     /// Pointer press inside the canvas.
     fn on_press(&mut self, canvas_point: Point, shift: bool) {
+        if self.graph_action_request.is_some() {
+            return;
+        }
+        self.graph_action_intent = None;
         if self.frozen_for_close() {
             self.status = SharedString::from("关闭已进入最终阶段：画布操作未执行");
             return;
@@ -5262,11 +6483,19 @@ impl Editor {
         if self.page == page || self.page == AppPage::Canvas {
             return;
         }
+        if self.dialog_open || self.recent_projects.delete_request.is_some() {
+            self.show_project_feedback("请先完成或取消当前文件操作，再切换页面");
+            cx.notify();
+            return;
+        }
         if self.refuse_hidden_model_input(cx, "切换页面") {
             cx.notify();
             return;
         }
         self.page = page;
+        if page == AppPage::Home {
+            self.request_recent_projects();
+        }
         if page == AppPage::Models {
             self.open_model_page(cx);
         }
@@ -5373,7 +6602,10 @@ impl Editor {
     }
 
     /// App pages are light; the canvas keeps the original fixed dark look.
-    fn apply_page_theme(&self, cx: &mut Context<Self>) {
+    fn apply_page_theme(&mut self, cx: &mut Context<Self>) {
+        if self.page != AppPage::Canvas {
+            self.clipboard_marker = None;
+        }
         let mode = if self.page == AppPage::Canvas {
             Mode::Dark
         } else {
@@ -5391,7 +6623,16 @@ impl Editor {
         if let Some(problem) = &self.problem {
             return Some(problem.text.clone());
         }
-        self.task_failure_notice()
+        self.task_failure_notice().or_else(|| {
+            if self.page != AppPage::Canvas {
+                return None;
+            }
+            self.recent_projects
+                .access_failures
+                .values()
+                .next()
+                .map(|failure| SharedString::from(failure.message.clone()))
+        })
     }
 
     fn task_failure_notice(&self) -> Option<SharedString> {
@@ -5586,35 +6827,80 @@ impl Editor {
                     }
                 });
         }
-        let undo = div()
-            .id("topbar-undo")
-            .aria_label("撤销（核心历史接口未接入，已禁用）")
-            .opacity(0.45)
-            .size(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                Icon::new(IconName::Undo2)
+        let history_ready = self.history_available()
+            && self.graph_action_request.is_none()
+            && self.graph_action_intent.is_none()
+            && self.flow.in_flight_current() == 0;
+        let (draft, composing) = self.text_protection(cx);
+        let history_button = |redo: bool, enabled: bool| {
+            let mut button = div()
+                .id(if redo { "topbar-redo" } else { "topbar-undo" })
+                .role(gpui::Role::Button)
+                .aria_label(if redo {
+                    "重做 (⇧⌘Z/Ctrl+Y)"
+                } else {
+                    "撤销 (⌘/Ctrl+Z)"
+                })
+                .aria_description(if enabled {
+                    ""
+                } else {
+                    "当前没有可用历史，或有操作正在进行"
+                })
+                .aria_keyshortcuts(if redo {
+                    "Meta+Shift+Z Control+Shift+Z Control+Y"
+                } else {
+                    "Meta+Z Control+Z"
+                })
+                .opacity(if enabled { 1.0 } else { 0.45 })
+                .size(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(if redo {
+                        IconName::Redo2
+                    } else {
+                        IconName::Undo2
+                    })
                     .size(IconSize::Sm)
-                    .color(t.fg_muted),
-            );
-        let redo = div()
-            .id("topbar-redo")
-            .aria_label("重做（核心历史接口未接入，已禁用）")
-            .opacity(0.45)
-            .size(px(32.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                Icon::new(IconName::Redo2)
-                    .size(IconSize::Sm)
-                    .color(t.fg_muted),
-            );
-        let save_file = div()
+                    .color(if enabled { t.fg } else { t.fg_muted }),
+                );
+            if enabled {
+                let click_view = view.clone();
+                let key_view = view.clone();
+                button = button
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        click_view.update(cx, |editor, cx| editor.request_graph_history(redo, cx))
+                    })
+                    .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                            cx.stop_propagation();
+                            key_view
+                                .update(cx, |editor, cx| editor.request_graph_history(redo, cx));
+                        }
+                    });
+            }
+            button
+        };
+        let undo = history_button(
+            false,
+            history_ready && !composing && (self.history_depths.0 > 0 || draft),
+        );
+        let redo = history_button(
+            true,
+            history_ready && !composing && !draft && self.history_depths.1 > 0,
+        );
+        let save_enabled = self.session_open
+            && !self.frozen_for_close()
+            && !self.dialog_open
+            && !self.export_waiting
+            && self.export_request.is_none()
+            && self.nav.is_none();
+        let mut save_file = div()
             .id("topbar-save-file")
-            .aria_label("保存文件（导出接口未接入，已禁用）")
+            .aria_label("保存文件")
             .h(px(32.0))
             .px(px(10.0))
             .flex()
@@ -5624,14 +6910,29 @@ impl Editor {
             .border_1()
             .border_color(t.border)
             .text_xs()
-            .text_color(t.fg_muted)
-            .opacity(0.45)
+            .text_color(if save_enabled { t.fg } else { t.fg_muted })
+            .opacity(if save_enabled { 1.0 } else { 0.45 })
             .child(
                 Icon::new(IconName::Save)
                     .size(IconSize::Xs)
                     .color(t.fg_muted),
             )
             .child("保存文件");
+        if save_enabled {
+            let view = view.clone();
+            let key_view = view.clone();
+            save_file = save_file
+                .tab_index(0)
+                .role(gpui::Role::Button)
+                .cursor_pointer()
+                .on_click(move |_, _, cx| view.update(cx, |editor, cx| editor.request_export(cx)))
+                .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        cx.stop_propagation();
+                        key_view.update(cx, |editor, cx| editor.request_export(cx));
+                    }
+                });
+        }
 
         let left = div()
             .flex()
@@ -5878,8 +7179,21 @@ impl Editor {
             );
         let new_canvas = {
             let view = view.clone();
+            let key_view = view.clone();
             div()
                 .id("sidebar-new-canvas")
+                .tab_index(0)
+                .aria_label("新建无限画布")
+                .role(gpui::Role::Button)
+                .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        cx.stop_propagation();
+                        key_view.update(cx, |editor, cx| {
+                            editor.request_new_document(cx);
+                            cx.notify();
+                        });
+                    }
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6004,12 +7318,606 @@ impl Editor {
             )
     }
 
+    fn render_recent_projects(&self, view: Entity<Self>) -> AnyElement {
+        let mut content = div().flex().flex_col().gap(px(12.0));
+        let access_warning = self
+            .recent_projects
+            .access_failures
+            .values()
+            .next()
+            .map(|failure| failure.message.clone())
+            .or_else(|| {
+                self.recent_projects
+                    .listing
+                    .as_ref()
+                    .and_then(|listing| listing.access_warning.clone())
+            });
+        if let Some(message) = access_warning {
+            content = content.child(
+                div()
+                    .id("recent-access-warning")
+                    .role(gpui::Role::Alert)
+                    .aria_label(SharedString::from(message.clone()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(9.0))
+                    .bg(rgb(0xfff8e6))
+                    .text_color(rgb(0x8a6525))
+                    .text_size(px(11.0))
+                    .child(SharedString::from(message))
+                    .child(
+                        self.key_button(
+                            "recent-access-retry",
+                            if self.recent_projects.access_failures.is_empty() {
+                                "重新读取最近访问记录"
+                            } else {
+                                "重试最近访问记录"
+                            },
+                            if self.recent_projects.access_failures.is_empty() {
+                                "重新读取"
+                            } else {
+                                "重试最近记录"
+                            },
+                            |editor, cx| {
+                                let targets: Vec<_> = editor
+                                    .recent_projects
+                                    .access_failures
+                                    .iter()
+                                    .map(|(id, failure)| (id.clone(), failure.opened))
+                                    .collect();
+                                for (id, opened) in targets {
+                                    editor.record_recent_access(id, opened);
+                                }
+                                editor.request_recent_projects();
+                                cx.notify();
+                            },
+                            view.clone(),
+                        )
+                        .px_3()
+                        .h(px(30.0))
+                        .rounded(px(7.0)),
+                    ),
+            );
+        }
+        if let Some(error) = &self.recent_projects.delete_error {
+            let unconfirmed = self.recent_projects.delete_unconfirmed.is_some();
+            content = content.child(
+                div()
+                    .id("project-delete-error")
+                    .role(gpui::Role::Alert)
+                    .aria_label(SharedString::from(error.clone()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(9.0))
+                    .bg(rgb(0xfff0f2))
+                    .text_color(rgb(0xac4b54))
+                    .text_size(px(11.0))
+                    .child(SharedString::from(error.clone()))
+                    .child(
+                        self.key_button(
+                            "project-delete-retry",
+                            if unconfirmed {
+                                "确认删除状态"
+                            } else {
+                                "重新读取项目"
+                            },
+                            if unconfirmed {
+                                "确认删除状态"
+                            } else {
+                                "重新读取"
+                            },
+                            |editor, cx| {
+                                if let Some(project) =
+                                    editor.recent_projects.delete_unconfirmed.clone()
+                                {
+                                    editor.submit_project_deletion(project, None, true);
+                                } else {
+                                    editor.recent_projects.delete_error = None;
+                                    editor.request_recent_projects();
+                                }
+                                cx.notify();
+                            },
+                            view.clone(),
+                        )
+                        .h(px(30.0))
+                        .px_3()
+                        .rounded(px(7.0)),
+                    ),
+            );
+        }
+        if self.recent_projects.delete_request.is_some() {
+            content = content.child(
+                div()
+                    .id("project-deleting")
+                    .role(gpui::Role::Status)
+                    .aria_label("正在处理项目删除…")
+                    .text_size(px(11.0))
+                    .child("正在处理项目删除…"),
+            );
+        }
+        if let Some(error) = &self.recent_projects.error {
+            content = content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_3()
+                    .rounded(px(9.0))
+                    .bg(rgb(0xfff0f2))
+                    .text_color(rgb(0xac4b54))
+                    .text_size(px(11.0))
+                    .child(SharedString::from(error.clone()))
+                    .child(
+                        self.key_button(
+                            "recent-retry",
+                            "重新读取最近项目",
+                            "重新读取",
+                            |editor, cx| {
+                                editor.request_recent_projects();
+                                cx.notify();
+                            },
+                            view.clone(),
+                        )
+                        .px_3()
+                        .h(px(30.0))
+                        .rounded(px(7.0)),
+                    ),
+            );
+        }
+        if let Some(listing) = &self.recent_projects.listing {
+            if (!listing.complete || listing.unreadable_count > 0)
+                && self.recent_projects.error.is_none()
+            {
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .p_3()
+                        .rounded(px(9.0))
+                        .bg(rgb(0xfff8e6))
+                        .text_color(rgb(0x8a6525))
+                        .text_size(px(11.0))
+                        .child(if listing.complete {
+                            "有项目无法读取，已保留原文件。"
+                        } else {
+                            "项目列表未读取完整，当前显示部分结果。"
+                        })
+                        .child(
+                            self.key_button(
+                                "recent-partial-retry",
+                                "重新读取最近项目",
+                                "重新读取",
+                                |editor, cx| {
+                                    editor.request_recent_projects();
+                                    cx.notify();
+                                },
+                                view.clone(),
+                            )
+                            .h(px(30.0))
+                            .px_3()
+                            .rounded(px(7.0)),
+                        ),
+                );
+            }
+            if !listing.projects.is_empty() {
+                let columns = if self.shell_width <= 1120.0 { 2 } else { 3 };
+                let mut cards = div().grid().grid_cols(columns).gap(px(16.0));
+                for project in listing.projects.iter().take(usize::from(columns)) {
+                    cards = cards.child(self.recent_project_card(project, view.clone()));
+                }
+                content = content.child(cards);
+            } else {
+                let (title, description) = if !listing.complete || listing.unreadable_count > 0 {
+                    (
+                        "没有可显示的项目",
+                        "部分项目尚未读取或无法读取，请重试或打开项目文件。",
+                    )
+                } else {
+                    ("还没有最近项目", "新建画布或打开本地项目后会显示在这里。")
+                };
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(13.0))
+                        .min_h(px(126.0))
+                        .p(px(22.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(rgb(0xdadddf))
+                        .bg(rgb(0xffffff))
+                        .child(
+                            Icon::new(IconName::FolderOpen)
+                                .size(IconSize::Md)
+                                .color(rgb(0xff5f77)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_size(px(12.0)).child(title))
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(9.0))
+                                        .text_color(rgb(0x92979d))
+                                        .child(description),
+                                ),
+                        )
+                        .child(
+                            self.key_button(
+                                "recent-new",
+                                "新建画布",
+                                "新建画布",
+                                |editor, cx| {
+                                    editor.request_new_document(cx);
+                                    cx.notify();
+                                },
+                                view.clone(),
+                            )
+                            .h(px(32.0))
+                            .px_3()
+                            .rounded(px(7.0))
+                            .border_1()
+                            .border_color(rgb(0xdadddf)),
+                        ),
+                );
+            }
+        } else if self.recent_projects.error.is_none() {
+            content = content.child(
+                div()
+                    .p(px(22.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(0x858a91))
+                    .child("正在读取最近项目…"),
+            );
+        }
+        if self.recent_projects.listing.is_none() && self.session_open {
+            content = content.child(
+                self.key_button(
+                    "recent-current",
+                    "继续编辑当前画布",
+                    "继续编辑当前画布",
+                    |editor, cx| editor.open_home_recent(cx),
+                    view,
+                )
+                .h(px(32.0))
+                .px_3()
+                .rounded(px(7.0)),
+            );
+        }
+        content.into_any_element()
+    }
+
+    fn recent_project_card(&self, project: &RecentProjectView, view: Entity<Self>) -> AnyElement {
+        let defaults = [
+            rgb(0x2b2f36).into(),
+            rgb(0xff5f77).into(),
+            rgb(0x7c5cff).into(),
+        ];
+        let colors: [Hsla; 3] = std::array::from_fn(|index| {
+            project
+                .colors
+                .get(index)
+                .and_then(|color| parse_hex_color(color))
+                .unwrap_or(defaults[index])
+        });
+        let cover = div()
+            .relative()
+            .h(px(126.0))
+            .w_full()
+            // GPUI overflow masks are rectangular. Each painted background
+            // owns its curved edge instead of relying on the button's radius.
+            .rounded_t(px(11.0))
+            .overflow_hidden()
+            .bg(gpui::linear_gradient(
+                140.0,
+                gpui::linear_color_stop(colors[0], 0.0),
+                gpui::linear_color_stop(colors[1], 0.52),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_t(px(11.0))
+                    .bg(gpui::linear_gradient(
+                        140.0,
+                        gpui::linear_color_stop(colors[2].opacity(0.0), 0.52),
+                        gpui::linear_color_stop(colors[2], 1.0),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_t(px(11.0))
+                    .bg(gpui::linear_gradient(
+                        135.0,
+                        gpui::linear_color_stop(rgb(0x000000).opacity(0.0), 0.0),
+                        gpui::linear_color_stop(rgb(0x000000).opacity(0.2), 1.0),
+                    )),
+            )
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        let radius = 11.0_f32.min(width / 2.0);
+                        for y in 0..(f32::from(bounds.size.height) / 14.0).ceil() as usize {
+                            for x in 0..(width / 14.0).ceil() as usize {
+                                let dot_x = x as f32 * 14.0;
+                                let dot_y = y as f32 * 14.0;
+                                // Keep the whole dot inside the cover's top
+                                // arcs, including the variable-width right edge.
+                                let dx = (radius - dot_x)
+                                    .max(dot_x + 2.0 - (width - radius))
+                                    .max(0.0);
+                                let dy = (radius - dot_y).max(0.0);
+                                if dot_y < radius && dx * dx + dy * dy > radius * radius {
+                                    continue;
+                                }
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        bounds.origin
+                                            + point(px(x as f32 * 14.0), px(y as f32 * 14.0)),
+                                        size(px(2.0), px(2.0)),
+                                    ),
+                                    rgb(0xffffff).opacity(0.35),
+                                ));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(gpui::relative(0.16))
+                    .top(gpui::relative(0.26))
+                    .w(px(84.0))
+                    .h(px(43.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(0xffffff).opacity(0.5))
+                    .bg(rgb(0xffffff).opacity(0.87))
+                    .shadow_md(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(gpui::relative(0.58))
+                    .top(gpui::relative(0.46))
+                    .w(px(67.0))
+                    .h(px(49.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(0xffffff).opacity(0.5))
+                    .bg(rgb(0xffffff).opacity(0.87))
+                    .shadow_md(),
+            );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| {
+                duration.as_millis().min(i64::MAX as u128) as i64
+            });
+        let info = div()
+            .flex()
+            .justify_between()
+            .gap(px(12.0))
+            .px(px(15.0))
+            .py(px(14.0))
+            .rounded_b(px(11.0))
+            .bg(rgb(0xffffff))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(rgb(0x2d3136))
+                            .child(SharedString::from(project.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .text_size(px(9.0))
+                            .text_color(rgb(0x8b9096))
+                            .child(clock_icon().size(IconSize::Xs).color(rgb(0x8b9096)))
+                            .child(SharedString::from(modified_label(project, now))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .justify_between()
+                    .pr(px(25.0))
+                    .text_size(px(9.0))
+                    .text_color(rgb(0x8d9298))
+                    .child(SharedString::from(format!("{} 个节点", project.node_count)))
+                    .child(div().text_size(px(8.0)).text_color(rgb(0xa1a6ac)).child(
+                        if project.external_file {
+                            "项目文件"
+                        } else {
+                            "自动保存"
+                        },
+                    )),
+            );
+        let id = project.document_id.clone();
+        let open = self
+            .key_button(
+                SharedString::from(format!("recent-{}", project.document_id)),
+                SharedString::from(format!("打开项目：{}", project.name)),
+                div().w_full().flex().flex_col().child(cover).child(info),
+                move |editor, cx| editor.request_open_recent(id.clone(), cx),
+                view.clone(),
+            )
+            .min_w_0()
+            .w_full()
+            .rounded(px(11.0))
+            .bg(rgb(0xffffff))
+            .overflow_hidden();
+        let expanded = self.recent_projects.menu.as_deref() == Some(&project.document_id);
+        let id = project.document_id.clone();
+        let outside_view = view.clone();
+        let mut menu = div()
+            .id(SharedString::from(format!("recent-menu-wrap-{id}")))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .absolute()
+            .right(px(7.0))
+            .bottom(px(8.0))
+            .w(px(if expanded { 126.0 } else { 26.0 }))
+            .h(px(if expanded { 73.0 } else { 25.0 }))
+            .child(
+                self.key_button(
+                    SharedString::from(format!("recent-more-{id}")),
+                    SharedString::from(format!("{}的更多操作", project.name)),
+                    Icon::new(IconName::Ellipsis)
+                        .size(IconSize::Sm)
+                        .color(rgb(0x92979d)),
+                    move |editor, cx| {
+                        if editor.dialog_open || editor.recent_projects.delete_request.is_some() {
+                            return;
+                        }
+                        editor.recent_projects.menu =
+                            (editor.recent_projects.menu.as_ref() != Some(&id)).then(|| id.clone());
+                        cx.notify();
+                    },
+                    view.clone(),
+                )
+                .aria_expanded(expanded)
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .w(px(26.0))
+                .h(px(25.0))
+                .rounded(px(6.0))
+                .hover(|style| style.bg(rgb(0xeef0f2)))
+                .focus(|style| style.bg(rgb(0xeef0f2)))
+                .when(expanded, |button| button.bg(rgb(0xeef0f2))),
+            );
+        if expanded {
+            menu = menu.on_mouse_down_out(move |_, _, cx| {
+                outside_view.update(cx, |editor, cx| {
+                    editor.recent_projects.menu = None;
+                    cx.notify();
+                });
+            });
+            let id = project.document_id.clone();
+            let key_id = id.clone();
+            let click_view = view.clone();
+            menu = menu.child(
+                div()
+                    .id("recent-project-menu")
+                    .role(gpui::Role::Menu)
+                    .absolute()
+                    .right_0()
+                    .bottom(px(31.0))
+                    .w(px(126.0))
+                    .p(px(5.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(0xdfe2e5))
+                    .bg(rgb(0xffffff))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("recent-delete")
+                            .tab_index(0)
+                            .aria_label("删除项目")
+                            .role(gpui::Role::MenuItem)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                click_view.update(cx, |editor, cx| {
+                                    editor.request_delete_project(&id, window, cx)
+                                });
+                            })
+                            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "enter" || event.keystroke.key == "space"
+                                {
+                                    cx.stop_propagation();
+                                    view.update(cx, |editor, cx| {
+                                        editor.request_delete_project(&key_id, window, cx)
+                                    });
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .text_size(px(9.0))
+                                    .text_color(rgb(0xd9485f))
+                                    .child(
+                                        Icon::new(IconName::Trash2)
+                                            .size(IconSize::Xs)
+                                            .color(rgb(0xd9485f)),
+                                    )
+                                    .child("删除项目"),
+                            )
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(9.0))
+                            .rounded(px(6.0))
+                            .hover(|style| style.bg(rgb(0xfff0f2)))
+                            .focus(|style| style.bg(rgb(0xfff0f2))),
+                    ),
+            );
+        }
+        div()
+            .relative()
+            .min_w_0()
+            .w_full()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(rgb(0xe3e5e7))
+            .bg(rgb(0xffffff))
+            .shadow_sm()
+            .child(open)
+            .child(menu)
+            .into_any_element()
+    }
+
     fn render_home(&self, view: Entity<Self>) -> AnyElement {
         let accent: Hsla = rgb(0xff5f77).into();
         let new_canvas = {
             let view = view.clone();
+            let key_view = view.clone();
             div()
                 .id("home-new-canvas")
+                .tab_index(0)
+                .aria_label("新建无限画布")
+                .role(gpui::Role::Button)
+                .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        cx.stop_propagation();
+                        key_view.update(cx, |editor, cx| {
+                            editor.request_new_document(cx);
+                            cx.notify();
+                        });
+                    }
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6036,8 +7944,21 @@ impl Editor {
         };
         let open_file = {
             let view = view.clone();
+            let key_view = view.clone();
             div()
                 .id("home-open-file")
+                .tab_index(0)
+                .aria_label("打开本地文件")
+                .role(gpui::Role::Button)
+                .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        cx.stop_propagation();
+                        key_view.update(cx, |editor, cx| {
+                            editor.request_open_document(cx);
+                            cx.notify();
+                        });
+                    }
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -6121,147 +8042,7 @@ impl Editor {
                         .child(mini_node("生成结果", "", rgb(0x272a2e))),
                 ),
             );
-        let unavailable = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .p(px(22.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(rgb(0xdadddf))
-            .child(
-                div()
-                    .size(px(42.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(10.0))
-                    .bg(rgb(0xffeff2))
-                    .child(
-                        Icon::new(IconName::FolderOpen)
-                            .size(IconSize::Md)
-                            .color(accent),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(0x4b5056))
-                            .child("最近项目暂不可用"),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_size(px(9.0))
-                            .text_color(rgb(0x92979d))
-                            .child("等待核心最近项目列表接口；不会显示伪造项目或 0 计数。"),
-                    ),
-            );
-        let recent: AnyElement = if self.session_open || self.last_document_id.is_some() {
-            let live = self.session_open;
-            let name = if live {
-                self.document_name.clone()
-            } else {
-                self.last_document_name.clone()
-            };
-            let detail = if live {
-                format!(
-                    "当前画布 · {} 个节点 · 修订 {} · 点击回到同一会话",
-                    self.scene.nodes.len(),
-                    self.revision.unwrap_or(0)
-                )
-            } else {
-                String::from("已关闭的当前画布 · 点击按已知受管 id 重新打开")
-            };
-            let view = view.clone();
-            let action = if live { "继续编辑" } else { "重新打开" };
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .p(px(18.0))
-                .rounded(px(12.0))
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xe0e2e4))
-                .child(
-                    div()
-                        .size(px(54.0))
-                        .flex_shrink_0()
-                        .rounded(px(10.0))
-                        .bg(rgb(0x1b1d20))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(IconName::Frame).size(IconSize::Md).color(accent)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .truncate()
-                                .text_color(rgb(0x2d3136))
-                                .child(SharedString::from(name)),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_size(px(9.0))
-                                .text_color(rgb(0x8b9096))
-                                .child(SharedString::from(detail)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("home-recent-open")
-                        .tab_index(0)
-                        .aria_label(action)
-                        .role(gpui::Role::Button)
-                        .h(px(32.0))
-                        .px(px(12.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(7.0))
-                        .bg(rgb(0xff5f77))
-                        .text_size(px(11.0))
-                        .text_color(rgb(0x121413))
-                        .cursor_pointer()
-                        .child(action)
-                        .on_click({
-                            let view = view.clone();
-                            move |_, _, cx| {
-                                view.update(cx, |editor, cx| {
-                                    editor.open_home_recent(cx);
-                                });
-                            }
-                        })
-                        .on_key_down({
-                            let view = view.clone();
-                            move |event: &gpui::KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "enter" || event.keystroke.key == "space"
-                                {
-                                    cx.stop_propagation();
-                                    view.update(cx, |editor, cx| {
-                                        editor.open_home_recent(cx);
-                                        cx.notify();
-                                    });
-                                }
-                            }
-                        }),
-                )
-                .into_any_element()
-        } else {
-            unavailable.into_any_element()
-        };
+        let recent = self.render_recent_projects(view.clone());
 
         div()
             .flex()
@@ -6363,13 +8144,12 @@ impl Editor {
                                             .child("继续上次未完成的创作"),
                                     ),
                             )
-                            .child(div().text_size(px(9.0)).text_color(rgb(0x92979d)).child(
-                                if self.session_open || self.last_document_id.is_some() {
-                                    "仅显示已确认的当前画布"
-                                } else {
-                                    "最近项目暂不可用"
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .text_color(rgb(0x92979d))
+                                    .child(SharedString::from(self.recent_projects.count_label())),
+                            ),
                     )
                     .child(recent),
             )
@@ -6502,10 +8282,67 @@ impl Render for Editor {
         } else {
             self.render_app(cx)
         };
-        let key_layer = div()
+        let mut key_layer = div().relative().size_full().child(content);
+        if let Some(feedback) = &self.export_feedback {
+            let mut toast = div()
+                .id("file-feedback")
+                .role(gpui::Role::Status)
+                .aria_label(feedback.message.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .min_h(px(38.0))
+                .max_w(gpui::relative(0.9))
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(rgb(0x3a3d42))
+                .bg(rgb(0x202226).opacity(0.94))
+                .shadow_lg()
+                .text_size(px(10.0))
+                .text_color(rgb(0xf0f1f2))
+                .child(div().size(px(7.0)).rounded_full().bg(rgb(0xff5f77)))
+                .child(feedback.message.clone());
+            if feedback.retry {
+                toast = toast.child(
+                    self.key_button(
+                        "file-feedback-retry",
+                        "重试保存文件",
+                        "重试保存文件",
+                        |editor, cx| editor.request_export(cx),
+                        cx.entity(),
+                    )
+                    .px_2()
+                    .h(px(24.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(0x60656c)),
+                );
+            }
+            key_layer = key_layer.child(
+                div()
+                    .absolute()
+                    .bottom(px(25.0))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(toast),
+            );
+        }
+        // The listener must wrap the scope: root focus targets the scope
+        // itself, so a listener on its child never receives those keys.
+        div()
             .size_full()
             .on_key_down(
                 cx.listener(move |editor, event: &gpui::KeyDownEvent, window, cx| {
+                    if editor.page != AppPage::Canvas {
+                        if event.keystroke.key == "escape" {
+                            editor.recent_projects.menu = None;
+                            cx.notify();
+                        }
+                        return;
+                    }
                     // While a card text field owns focus, Delete/Escape belong to
                     // the field, never to node deletion or menu closing.
                     let text_focused = editor.text_editor.as_ref().is_some_and(|state| {
@@ -6514,6 +8351,31 @@ impl Render for Editor {
                     if text_focused {
                         return;
                     }
+                    let modifiers = event.keystroke.modifiers;
+                    if modifiers.platform || modifiers.control {
+                        let key = event.keystroke.key.to_ascii_lowercase();
+                        if key == "c" || key == "v" {
+                            editor.request_graph_clipboard(key == "v", cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        if key == "a" {
+                            editor.canvas.selection = editor
+                                .scene
+                                .nodes
+                                .iter()
+                                .map(|node| node.id.clone())
+                                .collect();
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                        if key == "z" || key == "y" {
+                            editor.request_graph_history(key == "y" || modifiers.shift, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
                     match event.keystroke.key.as_str() {
                         "delete" | "backspace" => {
                             editor.delete_selection();
@@ -6521,6 +8383,7 @@ impl Render for Editor {
                             cx.notify();
                         }
                         "escape" => {
+                            editor.recent_projects.menu = None;
                             editor.add_menu_open = false;
                             editor.context_menu = None;
                             editor.discard_armed = false;
@@ -6530,11 +8393,12 @@ impl Render for Editor {
                     }
                 }),
             )
-            .child(content);
-        FocusScope::new(&self.focus)
-            .root()
-            .size_full()
-            .child(key_layer)
+            .child(
+                FocusScope::new(&self.focus)
+                    .root()
+                    .size_full()
+                    .child(key_layer),
+            )
     }
 }
 
@@ -6564,6 +8428,7 @@ fn default_node_color(type_key: &str) -> Hsla {
         "note" => 0xffdb5c,
         "chat" => 0xfb7185,
         "video" => 0xf97316,
+        "video-reference" => 0x38bdf8,
         "audio" => 0x14b8a6,
         _ => 0xaaff00,
     };
@@ -6781,6 +8646,7 @@ impl Editor {
                     let local =
                         editor.local_at(f32::from(event.position.x), f32::from(event.position.y));
                     editor.pointer = local;
+                    editor.clipboard_target = editor.canvas.canvas_to_world(local);
                     editor.context_menu = None;
                     editor.add_menu_open = false;
                     editor.generation_picker = None;
@@ -6798,6 +8664,15 @@ impl Editor {
                 cx.listener(|editor, event: &MouseDownEvent, _, cx| {
                     let local =
                         editor.local_at(f32::from(event.position.x), f32::from(event.position.y));
+                    editor.pointer = local;
+                    let world = editor.canvas.canvas_to_world(local);
+                    editor.clipboard_target = world;
+                    editor.context_selection = editor.scene.node_at(world).is_some();
+                    if let Some(node) = editor.scene.node_at(world)
+                        && !editor.canvas.is_selected(&node.id)
+                    {
+                        editor.canvas.select_only(&node.id);
+                    }
                     editor.context_menu = Some(local);
                     editor.add_menu_open = false;
                     cx.notify();
@@ -6813,6 +8688,7 @@ impl Editor {
                 let local =
                     editor.local_at(f32::from(event.position.x), f32::from(event.position.y));
                 editor.pointer = local;
+                editor.clipboard_target = editor.canvas.canvas_to_world(local);
                 let hovered = editor
                     .scene
                     .node_at(editor.canvas.canvas_to_world(local))
@@ -6945,6 +8821,9 @@ impl Editor {
         let notice = self.visible_notice();
         let mut notice_bar = div();
         if let Some(text) = notice {
+            let access_notice = self.problem.is_none()
+                && self.task_failure_notice().is_none()
+                && !self.recent_projects.access_failures.is_empty();
             let retry = {
                 let view = view.clone();
                 self.key_button(
@@ -6980,7 +8859,23 @@ impl Editor {
             if self.has_retry_save() {
                 row = row.child(retry);
             }
-            if self.session_open && !self.frozen_for_close() {
+            if access_notice {
+                row = row.child(
+                    self.key_button(
+                        "banner-recent-access-home",
+                        "返回文件页重试最近记录",
+                        "返回文件页重试",
+                        |editor, cx| editor.request_back(cx),
+                        view.clone(),
+                    )
+                    .ml(px(10.0))
+                    .px(px(8.0))
+                    .h(px(18.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(0x6c3a40)),
+                );
+            } else if self.session_open && !self.frozen_for_close() {
                 let view = view.clone();
                 let label = if self.discard_armed {
                     "再次点击放弃并关闭"
@@ -7066,7 +8961,7 @@ impl Editor {
         let selected = self.canvas.is_selected(&node.id);
         let accent = node_accent(node);
         let border = if selected { accent } else { tokens.node_border };
-        // §12: the card face owns the body clip; the outer node frame stays
+        // §12: the face bounds body overflow; the outer node frame stays
         // unclipped so the ports can extend past the edge as in React.
         let mut card = div()
             .id(SharedString::from(format!("node-{}", node.id)))
@@ -7080,14 +8975,40 @@ impl Editor {
             .rounded(metrics.px(10.0))
             .bg(tokens.node_bg)
             .border_1()
+            .border_t(metrics.px(2.0))
             .border_color(border)
             .overflow_hidden()
             .flex()
             .flex_col();
         if selected {
-            face = face.border_2().border_color(accent);
+            face = face
+                .border_2()
+                .border_t(metrics.px(2.0))
+                .border_color(accent);
         }
-        face = face.child(div().h(metrics.px(2.0)).w_full().bg(accent));
+        if node.type_key == "reference-folder" {
+            let id = node.id.clone();
+            let expected_files = node.image_files.clone();
+            let drop_view = view.clone();
+            card = card.on_drop(move |paths: &ExternalPaths, _, cx| {
+                drop_view.update(cx, |editor, cx| {
+                    editor.drop_folder_images(id.clone(), expected_files.clone(), paths, cx);
+                });
+            });
+            let ready = self.history_available()
+                && self.graph_action_request.is_none()
+                && self.graph_action_intent.is_none()
+                && node.image_files.len() < MAX_FOLDER_IMAGES;
+            if ready {
+                face = face.drag_over::<ExternalPaths>(move |style, paths, _, _| {
+                    if paths.0.iter().any(|path| is_importable_image(path)) {
+                        style.border_2().border_color(accent)
+                    } else {
+                        style
+                    }
+                });
+            }
+        }
         // Original semantic CSS hides `.node-header-actions` below 0.75.
         let delete = (!metrics.semantic()).then(|| {
             let view = view.clone();
@@ -7159,12 +9080,34 @@ impl Editor {
         face = face.child(header);
         let body = match node.type_key.as_str() {
             "prompt" | "note" => self.node_text_body(node, view.clone(), cx, metrics),
-            "image" => self.node_image_body(node, &tokens, metrics),
+            "image" => self.node_image_body(node, view.clone(), &tokens, metrics),
             "generator" => self.node_generator_body(node, view.clone(), cx, metrics),
+            "reference-folder" => self.node_reference_folder_body(node, view.clone(), metrics),
             _ => self.node_placeholder_body(node, &tokens, metrics),
         };
         face = face.child(body);
-        card = card.child(face);
+        card = card.child(face).child(
+            // Match CSS border-top on the rounded outline. A rectangular child
+            // strip leaks past the face because GPUI has no rounded child clip.
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    window.paint_quad(gpui::quad(
+                        bounds,
+                        metrics.px(10.0),
+                        gpui::transparent_black(),
+                        gpui::Edges {
+                            top: metrics.px(2.0),
+                            ..Default::default()
+                        },
+                        accent,
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
         let port_size = metrics.px(12.0);
         let port_inset = metrics.px(-6.0);
         let port_y = (rect.h / 2.0 - 6.0 * metrics.scale).max(0.0);
@@ -7227,30 +9170,20 @@ impl Editor {
             .gap(metrics.px(4.0));
         if editing {
             if let Some(editor) = self.text_editor.as_ref() {
-                // §11: keep the exact same TextInput entity (draft/preedit/
-                // selection/caret/AX identity), but drop the discrete Input
-                // chrome. A local frame inherits continuous font/line-height
-                // through the existing window text style.
-                let focus = editor.input.read(cx).focus_handle(cx);
-                let input = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_hidden()
-                    .p(metrics.px(6.0))
-                    .rounded(metrics.px(6.0))
-                    .border_1()
-                    .border_color(tokens.border)
-                    .bg(tokens.node_bg)
-                    .text_size(metrics.px(11.0))
-                    .line_height(metrics.px(16.0))
-                    .text_color(tokens.fg)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        window.focus(&focus, cx);
-                        cx.stop_propagation();
-                    })
-                    .child(editor.input.clone());
+                let space = TextSpace::new(
+                    node.rect.w,
+                    node.rect.h,
+                    metrics.scale,
+                    self.canvas.is_selected(&node.id),
+                    node.type_key == "prompt",
+                );
+                let input = text_frame(
+                    editor.input.clone(),
+                    space,
+                    self.frozen_for_close(),
+                    [tokens.border, tokens.node_bg, tokens.fg],
+                    cx,
+                );
                 body = body.child(input);
             }
         } else {
@@ -7313,6 +9246,7 @@ impl Editor {
     fn node_image_body(
         &self,
         node: &crate::editor::scene::SceneNode,
+        view: Entity<Self>,
         tokens: &crate::palette::CanvasTokens,
         metrics: NodeMetrics,
     ) -> Div {
@@ -7320,8 +9254,12 @@ impl Editor {
             .flex_1()
             .min_h(px(0.0))
             .p(metrics.px(8.0))
+            .flex()
+            .flex_col()
             .overflow_hidden();
-        let Some(file) = &node.image_file else {
+        if let Some(status @ ("queued" | "generating" | "failed")) =
+            node.generation_status.as_deref()
+        {
             return body.child(
                 div()
                     .size_full()
@@ -7330,16 +9268,107 @@ impl Editor {
                     .justify_center()
                     .text_size(metrics.px(10.0))
                     .text_color(tokens.fg_muted)
-                    .child("拖入图片，或连接生成节点"),
+                    .child(match status {
+                        "queued" => "等待生成",
+                        "generating" => "正在生成图片",
+                        _ => "生成失败，请重新生成",
+                    }),
+            );
+        }
+        let Some(file) = &node.image_file else {
+            let enabled = self.history_available()
+                && self.graph_action_intent.is_none()
+                && self.graph_action_request.is_none()
+                && !self.canvas.drag.is_active();
+            let key = SharedString::from(format!("image-select-{}", node.id));
+            let select = if enabled {
+                let id = node.id.clone();
+                self.key_button(
+                    key,
+                    "选择图片",
+                    "选择图片",
+                    move |editor, cx| {
+                        editor.request_node_images(
+                            ImageImportTarget::Image {
+                                node: id.clone(),
+                                expected_file: None,
+                            },
+                            None,
+                            cx,
+                        );
+                    },
+                    view,
+                )
+            } else {
+                div()
+                    .id(key)
+                    .role(gpui::Role::Button)
+                    .aria_label("选择图片")
+                    .aria_description("请先完成当前画布操作")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("选择图片")
+                    .opacity(0.45)
+            };
+            return body.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(metrics.px(8.0))
+                    .rounded(metrics.px(7.0))
+                    .bg(rgb(0x191b1e))
+                    .text_color(rgb(0xaab0b7))
+                    .child(
+                        Icon::new(IconName::Upload)
+                            .size(IconSize::Md)
+                            .scale(metrics.scale),
+                    )
+                    .child(
+                        div()
+                            .text_size(metrics.px(10.0))
+                            .text_color(rgb(0xdfe2e5))
+                            .child("导入本地参考图"),
+                    )
+                    .child(
+                        div()
+                            .max_w(metrics.px(205.0))
+                            .text_size(metrics.px(7.0))
+                            .text_color(rgb(0x747b83))
+                            .child("支持 PNG、JPG、WEBP，可一次选择多张"),
+                    )
+                    .child(
+                        select
+                            .h(metrics.px(28.0))
+                            .px(metrics.px(12.0))
+                            .rounded(metrics.px(6.0))
+                            .text_size(metrics.px(8.0))
+                            .text_color(rgb(0xffffff))
+                            .bg(node_accent(node))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    ),
             );
         };
         if let Some(image) = self.images.get(file) {
             body.child(
-                div().size_full().child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .rounded(metrics.px(7.0))
+                    .bg(rgb(0x16181b))
+                    .child(
+                        img(image.clone())
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(metrics.px(7.0))
+                            .object_fit(ObjectFit::Contain),
+                    ),
             )
         } else if let Some(error) = self.image_errors.get(file) {
             body.child(
@@ -7365,6 +9394,317 @@ impl Editor {
                     .child("图片加载中…"),
             )
         }
+    }
+
+    fn node_reference_folder_body(
+        &self,
+        node: &crate::editor::scene::SceneNode,
+        view: Entity<Self>,
+        metrics: NodeMetrics,
+    ) -> Div {
+        let tokens = canvas_tokens();
+        let id = node.id.clone();
+        let collapsed = node.collapsed;
+        let summary = if node.image_files.is_empty() {
+            String::from("文件夹为空，可选择或拖入多张图片")
+        } else {
+            format!(
+                "{} 张参考图 · 可整体连接生成、合成或视频节点",
+                node.image_files.len()
+            )
+        };
+        let mut body = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .p(metrics.px(10.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics.px(7.0))
+                    .h(metrics.px(31.0))
+                    .flex_shrink_0()
+                    .px(metrics.px(5.0))
+                    .rounded(metrics.px(7.0))
+                    .bg(rgb(0x1c1e21))
+                    .border_1()
+                    .border_color(rgb(0x393d42))
+                    .child(
+                        Icon::new(IconName::FolderOpen)
+                            .size(IconSize::Xs)
+                            .color(rgb(0x38bdf8)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(metrics.px(8.0))
+                            .text_color(tokens.fg_muted)
+                            .child(summary),
+                    )
+                    .child(
+                        self.key_button(
+                            SharedString::from(format!("folder-toggle-{}", node.id)),
+                            if collapsed {
+                                "展开参考图文件夹"
+                            } else {
+                                "折叠参考图文件夹"
+                            },
+                            Icon::new(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(IconSize::Xs)
+                            .color(tokens.fg_muted),
+                            move |editor, cx| {
+                                editor.submit(EditorCommand::SetFolderCollapsed {
+                                    node: id.clone(),
+                                    collapsed: !collapsed,
+                                });
+                                cx.notify();
+                            },
+                            view.clone(),
+                        )
+                        .size(metrics.px(23.0)),
+                    ),
+            );
+        if !collapsed {
+            let expected_files = Arc::new(node.image_files.clone());
+            let side = ((node.rect.w - 32.0) / 3.0).max(1.0);
+            let mut grid = div()
+                .id(SharedString::from(format!("folder-grid-{}", node.id)))
+                .flex_1()
+                .min_h(px(0.0))
+                .mt(metrics.px(8.0))
+                .grid()
+                .grid_cols(3)
+                .gap(metrics.px(6.0))
+                .overflow_y_scroll()
+                .on_scroll(|_, _, cx| cx.stop_propagation());
+            for (index, file) in node.image_files.iter().enumerate() {
+                let group = SharedString::from(format!("folder-item-{}-{index}", node.id));
+                let content = if let Some(image) = self.images.get(file) {
+                    img(image.clone())
+                        .size_full()
+                        .rounded((metrics.px(6.0) - px(1.0)).max(px(0.0)))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(metrics.px(8.0))
+                        .text_color(tokens.fg_muted)
+                        .child(if self.image_errors.contains_key(file) {
+                            "图片不可用"
+                        } else {
+                            "加载中…"
+                        })
+                        .into_any_element()
+                };
+                grid = grid.child(
+                    div()
+                        .group(group.clone())
+                        .relative()
+                        .h(metrics.px(side))
+                        .overflow_hidden()
+                        .rounded(metrics.px(6.0))
+                        .bg(rgb(0x1a1c20))
+                        .border_1()
+                        .border_color(rgb(0x3a3e43))
+                        .child(content)
+                        .child(
+                            div()
+                                .absolute()
+                                .top(metrics.px(5.0))
+                                .left(metrics.px(5.0))
+                                .px(metrics.px(4.0))
+                                .rounded(metrics.px(5.0))
+                                .bg(rgb(0x111111))
+                                .text_size(metrics.px(7.0))
+                                .text_color(rgb(0xffffff))
+                                .child(format!("{}", index + 1)),
+                        )
+                        .child(self.folder_image_actions(
+                            node,
+                            index,
+                            expected_files.clone(),
+                            group,
+                            view.clone(),
+                            metrics,
+                        )),
+                );
+            }
+            let full = node.image_files.len() >= MAX_FOLDER_IMAGES;
+            let enabled = !full
+                && self.history_available()
+                && self.graph_action_request.is_none()
+                && self.graph_action_intent.is_none()
+                && !self.canvas.drag.is_active();
+            let label = if full {
+                "已达到 50 张上限"
+            } else {
+                "添加参考图"
+            };
+            let graphic = div()
+                .flex()
+                .items_center()
+                .gap(metrics.px(5.0))
+                .child(
+                    Icon::new(IconName::Plus)
+                        .size(IconSize::Xs)
+                        .scale(metrics.scale),
+                )
+                .child(label);
+            let key = SharedString::from(format!("folder-add-{}", node.id));
+            let add = if enabled {
+                let id = node.id.clone();
+                let files = expected_files.clone();
+                self.key_button(
+                    key,
+                    label,
+                    graphic,
+                    move |editor, cx| {
+                        editor.request_folder_import(id.clone(), files.as_ref().clone(), None, cx);
+                    },
+                    view,
+                )
+            } else {
+                div()
+                    .id(key)
+                    .role(gpui::Role::Button)
+                    .aria_label(label)
+                    .aria_description(if full {
+                        "每个文件夹最多 50 张图片"
+                    } else {
+                        "请先完成当前画布操作"
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(graphic)
+                    .opacity(0.45)
+            };
+            body = body.child(grid).child(
+                add.w_full()
+                    .h(metrics.px(30.0))
+                    .flex_shrink_0()
+                    .mt(metrics.px(8.0))
+                    .rounded(metrics.px(7.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(node_accent(node).opacity(0.5))
+                    .bg(node_accent(node).opacity(0.09))
+                    .text_color(node_accent(node))
+                    .text_size(metrics.px(8.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            );
+        }
+        body
+    }
+
+    fn folder_image_actions(
+        &self,
+        node: &crate::editor::scene::SceneNode,
+        index: usize,
+        expected_files: Arc<Vec<String>>,
+        group: SharedString,
+        view: Entity<Self>,
+        metrics: NodeMetrics,
+    ) -> Div {
+        let ready = self.history_available()
+            && self.graph_action_request.is_none()
+            && self.graph_action_intent.is_none()
+            && !self.canvas.drag.is_active();
+        let mut bar = div()
+            .absolute()
+            .left(metrics.px(4.0))
+            .right(metrics.px(4.0))
+            .bottom(metrics.px(4.0))
+            .p(metrics.px(2.0))
+            .grid()
+            .grid_cols(3)
+            .gap(metrics.px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (action, icon, label, boundary) in [
+            (
+                FolderImageAction::Earlier,
+                IconName::ChevronLeft,
+                "前移",
+                index == 0,
+            ),
+            (
+                FolderImageAction::Later,
+                IconName::ChevronRight,
+                "后移",
+                index + 1 == node.image_files.len(),
+            ),
+            (
+                FolderImageAction::Remove,
+                IconName::Trash2,
+                "移出文件夹",
+                false,
+            ),
+        ] {
+            let enabled = ready && !boundary;
+            let key = SharedString::from(format!("folder-action-{}-{index}-{label}", node.id));
+            let accessible = SharedString::from(format!("{label}：参考图 {}", index + 1));
+            let graphic = Icon::new(icon)
+                .size(IconSize::Xs)
+                .scale(metrics.scale)
+                .color(rgb(0xd5d9dc));
+            let button = if enabled {
+                let id = node.id.clone();
+                let files = expected_files.clone();
+                self.key_button(
+                    key,
+                    accessible,
+                    graphic,
+                    move |editor, cx| {
+                        editor.request_folder_image(
+                            id.clone(),
+                            files.as_ref().clone(),
+                            index,
+                            action,
+                            cx,
+                        )
+                    },
+                    view.clone(),
+                )
+                .focus(|style| style.opacity(1.0).bg(rgb(0x3d4146)))
+            } else {
+                div()
+                    .id(key)
+                    .role(gpui::Role::Button)
+                    .aria_label(accessible)
+                    .aria_description(if boundary {
+                        "已位于列表边界"
+                    } else {
+                        "请先完成当前画布操作"
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(graphic)
+            };
+            bar = bar.child(
+                button
+                    .h(metrics.px(20.0))
+                    .rounded(metrics.px(4.0))
+                    .bg(gpui::rgba(0x111111dd))
+                    .opacity(0.0)
+                    .group_hover(group.clone(), move |style| {
+                        style.opacity(if enabled { 1.0 } else { 0.25 })
+                    }),
+            );
+        }
+        bar
     }
 
     fn node_generator_body(
@@ -7520,7 +9860,12 @@ impl Editor {
                     .flex_shrink_0()
                     .rounded(metrics.px(4.0))
                     .overflow_hidden()
-                    .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(image.clone())
+                            .size_full()
+                            .rounded(metrics.px(4.0))
+                            .object_fit(ObjectFit::Cover),
+                    )
             } else {
                 div()
                     .size(metrics.px(24.0))
@@ -7890,6 +10235,116 @@ impl Editor {
         let Some(at) = self.context_menu else {
             return div().id("canvas-context-menu");
         };
+        if self.context_selection {
+            let group_enabled = can_group_images(&self.scene, &self.canvas.selection);
+            let group_content = div()
+                .w_full()
+                .h(px(48.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::FolderOpen)
+                        .size(IconSize::Xs)
+                        .color(tokens.fg),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .text_color(tokens.fg)
+                        .child(div().text_size(px(10.0)).child("组成参考图文件夹"))
+                        .child(div().text_size(px(8.0)).text_color(tokens.fg_muted).child(
+                            if group_enabled {
+                                "保留图片并整体作为下游参考图"
+                            } else {
+                                "需要至少 2 张可用图片"
+                            },
+                        )),
+                );
+            let group = if group_enabled {
+                self.key_button(
+                    "group-images",
+                    "组成参考图文件夹",
+                    group_content,
+                    |editor, cx| editor.request_group_images(cx),
+                    view.clone(),
+                )
+            } else {
+                div()
+                    .id("group-images")
+                    .role(gpui::Role::Button)
+                    .aria_label("组成参考图文件夹")
+                    .aria_description("请选中至少 2 张不同的已生成或已导入图片")
+                    .opacity(0.4)
+                    .child(group_content)
+            };
+            return div()
+                .id("selection-context-menu")
+                .absolute()
+                .left(px(at.x))
+                .top(px(at.y))
+                .w(px(230.0))
+                .p(px(7.0))
+                .rounded(px(10.0))
+                .bg(rgb(0x25282c))
+                .border_1()
+                .border_color(rgb(0x41454b))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(10.0))
+                        .text_color(tokens.fg_muted)
+                        .child(format!("已选择 {} 个节点", self.canvas.selection.len())),
+                )
+                .child(group)
+                .child(div().h(px(1.0)).my(px(4.0)).bg(tokens.border))
+                .child(
+                    self.key_button(
+                        "copy-selection",
+                        "复制所选节点",
+                        div()
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(10.0))
+                            .text_color(tokens.fg)
+                            .child(Icon::new(IconName::Copy).size(IconSize::Xs))
+                            .child("复制所选节点"),
+                        |editor, cx| editor.request_graph_clipboard(false, cx),
+                        view.clone(),
+                    ),
+                )
+                .child(
+                    self.key_button(
+                        "delete-selection",
+                        "删除所选节点",
+                        div()
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(10.0))
+                            .text_color(rgb(0xff6586))
+                            .child(Icon::new(IconName::Trash2).size(IconSize::Xs))
+                            .child("删除所选节点"),
+                        |editor, cx| {
+                            editor.context_menu = None;
+                            editor.delete_selection();
+                            cx.notify();
+                        },
+                        view,
+                    ),
+                );
+        }
         let mut menu = div()
             .id("canvas-context-menu")
             .absolute()
@@ -8189,14 +10644,39 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::{
-        NODE_TYPE_MENU, VIEWPORT_MERGE_MS, ViewportTick, apply_wheel_zoom, connection_controls,
-        connection_midpoint, note_graph_changed, viewport_tick,
+        NODE_TYPE_MENU, Scene, VIEWPORT_MERGE_MS, Viewport, ViewportTick, apply_wheel_zoom,
+        can_group_images, connection_controls, connection_midpoint, note_graph_changed,
+        viewport_tick,
     };
     use crate::canvas::scheduler::{MAX_WAIT_MS, SaveScheduler, SaveTrigger};
     use crate::editor::flow::ViewportFlow;
 
     #[test]
-    fn add_node_menu_keeps_the_twelve_original_types_in_order() {
+    fn group_menu_requires_distinct_ready_images_and_the_whole_selection() {
+        let mut a = generation_node(None);
+        a.id = "a".into();
+        a.type_key = "image".into();
+        a.image_file = Some("a.png".into());
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.image_file = Some("b.png".into());
+        let mut scene = Scene::empty(Viewport::default());
+        scene.nodes = vec![a, b];
+        let selected = vec!["b".into(), "a".into()];
+        assert!(can_group_images(&scene, &selected));
+        assert!(!can_group_images(&scene, &["a".into()]));
+        assert!(!can_group_images(&scene, &["a".into(), "missing".into()]));
+        scene.nodes[1].image_file = Some("a.png".into());
+        assert!(!can_group_images(&scene, &selected));
+        scene.nodes[1].image_file = None;
+        assert!(!can_group_images(&scene, &selected));
+        scene.nodes[1].image_file = Some("b.png".into());
+        scene.nodes[1].type_key = "prompt".into();
+        assert!(!can_group_images(&scene, &selected));
+    }
+
+    #[test]
+    fn add_node_menu_keeps_the_main_versions_thirteen_types_in_order() {
         let keys: Vec<&str> = NODE_TYPE_MENU.iter().map(|entry| entry.key).collect();
         assert_eq!(
             keys,
@@ -8212,6 +10692,7 @@ mod tests {
                 "chat",
                 "note",
                 "video",
+                "video-reference",
                 "audio",
             ]
         );
@@ -8541,6 +11022,8 @@ mod tests {
             rect: crate::canvas::geometry::Rect::new(0.0, 0.0, 272.0, 282.0),
             text: None,
             image_file: None,
+            image_files: Vec::new(),
+            collapsed: false,
             color: None,
             subtitle: Some(String::from("跟随默认 · 模型未配置")),
             model_key: model_key.map(str::to_owned),

@@ -12,11 +12,13 @@ use crate::atomic::{AtomicWriteError, NewWriteError, WritePolicy};
 use crate::document;
 use crate::error::{DesktopError, DesktopResult, ErrorCode, ErrorContext, ErrorDetail};
 use crate::graph;
+use crate::graph_history::{GraphHistory, Snapshot as GraphSnapshot};
 use crate::layout::NativeLayout;
 use crate::managed::{ImportSource, ManagedDirectory, ManagedFile};
 use crate::media::{self, MediaKind as ManagedMediaKind};
 use crate::model_catalog::{CatalogError, ModelCatalog};
 use crate::model_config;
+use crate::recent_access::{self, RecentAccess};
 use crate::runtime::{FileStorage, SharedClock, SharedStorage, SystemClock};
 use crate::secret::{Secret, SecretRef, SecretScope, SecretStore, SecretStoreError};
 use crate::synthetic_store::{SyntheticSecretStore, UnavailableSecretStore};
@@ -180,6 +182,10 @@ pub struct DocumentSession {
     pub last_replaced_revision: Option<DocumentRevision>,
     pub needs_save: bool,
     pub save_warning: bool,
+    #[serde(default)]
+    pub undo_depth: u8,
+    #[serde(default)]
+    pub redo_depth: u8,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -220,6 +226,7 @@ pub enum CanvasNodeType {
     Note,
     Chat,
     Video,
+    VideoReference,
     Audio,
 }
 
@@ -274,6 +281,8 @@ pub enum ModelKind {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum VideoResolution {
+    #[serde(rename = "480P")]
+    P480,
     #[serde(rename = "720P")]
     P720,
     #[serde(rename = "768P")]
@@ -282,6 +291,8 @@ pub enum VideoResolution {
     P1080,
     #[serde(rename = "2K")]
     K2,
+    #[serde(rename = "4K")]
+    K4,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -410,6 +421,8 @@ pub struct CanvasNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_file_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_analysis_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub video_prompt_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_duration: Option<u32>,
@@ -505,6 +518,8 @@ pub struct NodePatch {
     #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
     pub video_file_name: Patch<String>,
     #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
+    pub video_analysis_prompt: Patch<String>,
+    #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
     pub video_prompt_id: Patch<String>,
     #[serde(default, skip_serializing_if = "Patch::is_unchanged")]
     pub video_duration: Patch<u32>,
@@ -534,6 +549,14 @@ pub struct NodeMove {
     pub y: f64,
 }
 
+/// Metadata for an already imported, managed local image. No path or bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportedImage {
+    pub file_name: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -544,6 +567,21 @@ pub struct NodeMove {
 pub enum GraphOperation {
     AddNode {
         node: CanvasNode,
+    },
+    /// One atomic paste, with fresh identities and only internal connections.
+    PasteNodes {
+        selection: GraphSelection,
+        x: f64,
+        y: f64,
+    },
+    GroupImages {
+        node_ids: Vec<String>,
+    },
+    /// Main's picker placement: fill the target with the first image, then
+    /// append the others below it in one graph/history operation.
+    ImportImagesIntoNode {
+        node_id: String,
+        images: Vec<ImportedImage>,
     },
     UpdateNode {
         node_id: String,
@@ -753,6 +791,110 @@ pub struct OpenDocumentRequest {
     pub document_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListDocumentsRequest {
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentDocument {
+    pub document_id: String,
+    pub file_sha256: String,
+    pub name: String,
+    pub updated_at: String,
+    pub updated_at_millis: Option<i64>,
+    pub node_count: usize,
+    pub colors: Vec<String>,
+    pub location: RecentProjectLocation,
+    pub external_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecentProjectLocation {
+    Autosave,
+    File,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDocumentsOutcome {
+    pub documents: Vec<RecentDocument>,
+    /// Number of valid documents read, before the requested result limit.
+    pub readable_count: usize,
+    pub unreadable_count: usize,
+    /// False means scan/read limits or unavailable source metadata leave a subset.
+    pub complete: bool,
+    /// Cards remain usable when the independent access index cannot be read.
+    pub access_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentAccessReason {
+    Opened,
+    Saved,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordDocumentAccessRequest {
+    pub document_id: String,
+    pub reason: DocumentAccessReason,
+    #[serde(default)]
+    pub external_source: Option<ExternalProjectSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalProjectSource {
+    pub path: String,
+    pub source_document_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenRecentDocumentRequest {
+    pub document_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRecentDocumentOutcome {
+    pub opened: OpenDocumentOutcome,
+    pub external_source: Option<ExternalProjectSource>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordDocumentAccessOutcome {
+    pub document_id: String,
+    pub durability: Durability,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteDocumentRequest {
+    pub document_id: String,
+    pub expected_file_sha256: String,
+    #[serde(default)]
+    pub expected_external_sha256: Option<String>,
+    /// Required only when deleting a still-open, clean session.
+    pub expected_revision: Option<DocumentRevision>,
+    /// Retry durability after an unlink; never remove a reappeared file.
+    pub confirm_absence: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteDocumentOutcome {
+    pub document_id: String,
+    pub session_closed: bool,
+    pub durability: Durability,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDocumentOutcome {
@@ -781,6 +923,16 @@ pub struct ImportDocumentOutcome {
     pub imported_media: Vec<ImportedMedia>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenProjectFileOutcome {
+    pub opened: OpenDocumentOutcome,
+    pub external_source: ExternalProjectSource,
+    /// The caller may reuse only its own current session. This result never
+    /// grants ownership to close a session that was already open.
+    pub already_open: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportMediaRequest {
@@ -806,6 +958,31 @@ pub struct ApplyGraphOperationOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveGraphHistoryRequest {
+    pub document_id: String,
+    pub expected_revision: DocumentRevision,
+    pub redo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyGraphSelectionRequest {
+    pub document_id: String,
+    pub expected_revision: DocumentRevision,
+    pub node_ids: Vec<String>,
+}
+
+/// A detached, bounded clipboard snapshot, never a second writable document.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GraphSelection {
+    pub marker: String,
+    pub nodes: Vec<CanvasNode>,
+    pub connections: Vec<CanvasConnection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ValidateConnectionRequest {
     pub document_id: String,
     pub from: String,
@@ -817,6 +994,21 @@ pub struct ValidateConnectionRequest {
 pub struct SaveDocumentRequest {
     pub document_id: String,
     pub expected_revision: DocumentRevision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportDocumentRequest {
+    pub document_id: String,
+    pub expected_revision: DocumentRevision,
+    pub target_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDocumentOutcome {
+    pub revision: DocumentRevision,
+    pub durability: Durability,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1189,6 +1381,9 @@ struct CoreAppInner {
     /// processes that both read the old revision; `write_new` only protects the
     /// first creation, and stage 3 keeps the single-writer model.
     config_gate: Mutex<()>,
+    export_gate: Mutex<()>,
+    /// Independent bounded metadata; never part of a document save checkpoint.
+    recent_gate: Mutex<()>,
     credentials: SharedSecretStore,
     /// Opaque native-root identity for credential-store namespaces (never a path).
     root_id: String,
@@ -1217,6 +1412,7 @@ struct DocumentState {
     session_epoch: u64,
     saving: bool,
     has_file: bool,
+    history: GraphHistory,
 }
 
 impl DocumentState {
@@ -1228,6 +1424,8 @@ impl DocumentState {
             last_replaced_revision: self.last_replaced_revision,
             needs_save: self.needs_save,
             save_warning: self.save_warning,
+            undo_depth: self.history.depths().0,
+            redo_depth: self.history.depths().1,
         }
     }
 }
@@ -1279,6 +1477,8 @@ impl CoreApp {
                 clock: Arc::new(SystemClock),
                 storage: Arc::new(storage),
                 config_gate: Mutex::new(()),
+                export_gate: Mutex::new(()),
+                recent_gate: Mutex::new(()),
                 credentials,
                 root_id,
                 mock_adapter_injected,
@@ -1358,6 +1558,8 @@ impl CoreApp {
                 clock,
                 storage,
                 config_gate: Mutex::new(()),
+                export_gate: Mutex::new(()),
+                recent_gate: Mutex::new(()),
                 credentials,
                 root_id,
                 mock_adapter_injected,
@@ -1395,6 +1597,8 @@ impl CoreApp {
                 clock,
                 storage,
                 config_gate: Mutex::new(()),
+                export_gate: Mutex::new(()),
+                recent_gate: Mutex::new(()),
                 credentials: Arc::new(SyntheticSecretStore::new()),
                 root_id,
                 mock_adapter_injected: true,
@@ -1423,6 +1627,8 @@ impl CoreApp {
                 clock,
                 storage,
                 config_gate: Mutex::new(()),
+                export_gate: Mutex::new(()),
+                recent_gate: Mutex::new(()),
                 credentials,
                 root_id,
                 mock_adapter_injected: true,
@@ -2230,6 +2436,7 @@ impl CoreApp {
         }
         let document = document::new_document(document_id.clone(), name, self.inner.clock.now());
         let state = DocumentState {
+            history: GraphHistory::default(),
             document: document.clone(),
             revision: DocumentRevision::new(0)?,
             last_confirmed_revision: None,
@@ -2256,7 +2463,8 @@ impl CoreApp {
         request: OpenDocumentRequest,
     ) -> DesktopResult<OpenDocumentOutcome> {
         validate_uuid_v4(&request.document_id)?;
-        if self.sessions().contains_key(&request.document_id) {
+        let mut sessions = self.sessions();
+        if sessions.contains_key(&request.document_id) {
             return Err(storage_conflict("该画布已有活动会话"));
         }
         let file = self.document_file(&request.document_id)?;
@@ -2273,6 +2481,7 @@ impl CoreApp {
             |name| self.media_exists(name),
         ));
         let state = DocumentState {
+            history: GraphHistory::default(),
             document: parsed.document.clone(),
             revision: DocumentRevision::new(0)?,
             last_confirmed_revision: if parsed.migrated {
@@ -2288,13 +2497,525 @@ impl CoreApp {
             has_file: true,
         };
         let session = state.session();
-        self.insert_session(request.document_id.clone(), state)?;
+        sessions.insert(request.document_id.clone(), Arc::new(Mutex::new(state)));
         Ok(OpenDocumentOutcome {
             document_id: request.document_id.clone(),
             revision: DocumentRevision::new(0)?,
             document: parsed.document,
             session,
             diagnostics,
+        })
+    }
+
+    /// Read-only projects plus explicitly recorded external sources. Never
+    /// opens sessions, writes recovery migrations, or follows symbolic links.
+    pub fn list_documents(
+        &self,
+        request: ListDocumentsRequest,
+    ) -> DesktopResult<ListDocumentsOutcome> {
+        self.list_documents_bounded(request, 64 * 1024 * 1024)
+    }
+
+    fn list_documents_bounded(
+        &self,
+        request: ListDocumentsRequest,
+        mut bytes_left: u64,
+    ) -> DesktopResult<ListDocumentsOutcome> {
+        if !(1..=100).contains(&request.limit) {
+            return Err(invalid_input("项目列表数量必须是 1–100"));
+        }
+        let _recent = self
+            .inner
+            .recent_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (access, access_warning) = match self.read_recent_access() {
+            Ok((access, _)) => (access, None),
+            Err(_) => (
+                RecentAccess::empty(),
+                Some(String::from(
+                    "最近访问记录不可读，暂按修改时间排序；原记录已保留",
+                )),
+            ),
+        };
+        let listing = self
+            .inner
+            .storage
+            .list_files(ManagedDirectory::Projects, 2048)
+            .map_err(|_| io_error("无法读取受管项目列表"))?;
+        let mut documents = Vec::new();
+        let mut complete = listing.complete && access_warning.is_none();
+        let mut unreadable_count = 0;
+        let per_file = document::MAX_DOCUMENT_BYTES as u64 + 1;
+        for name in listing.names {
+            let Some(id) = name.strip_suffix(".drawcanvas") else {
+                continue;
+            };
+            if validate_uuid_v4(id).is_err() {
+                continue;
+            }
+            if bytes_left == 0 {
+                complete = false;
+                break;
+            }
+            let cap = bytes_left.min(per_file);
+            let file = self.document_file(id)?;
+            let bytes = match self.inner.storage.read_bounded(&file, cap) {
+                Ok(bytes) => {
+                    bytes_left = bytes_left.saturating_sub(bytes.len() as u64);
+                    bytes
+                }
+                Err(_) => {
+                    // Charge failed reads conservatively, including file growth
+                    // races. A budget-limited read cannot prove file corruption.
+                    bytes_left = bytes_left.saturating_sub(cap);
+                    if cap < per_file {
+                        complete = false;
+                    } else {
+                        unreadable_count += 1;
+                    }
+                    continue;
+                }
+            };
+            let parsed = match document::parse_document(
+                &bytes,
+                Some(id),
+                self.catalog(),
+                &self.inner.clock.now(),
+            ) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    unreadable_count += 1;
+                    continue;
+                }
+            };
+            let document = parsed.document;
+            let mut colors = Vec::new();
+            for node in &document.nodes {
+                if let Some(color) = &node.color
+                    && !colors.contains(color)
+                {
+                    colors.push(color.clone());
+                    if colors.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            let updated_at = access
+                .effective_time(&document.id, &document.updated_at)
+                .to_owned();
+            documents.push(RecentDocument {
+                document_id: document.id,
+                file_sha256: sha256_hex(&bytes),
+                name: if document.name.trim().is_empty() {
+                    "未命名画布".into()
+                } else {
+                    document.name
+                },
+                updated_at_millis: recent_access::parse_timestamp_millis(&updated_at),
+                updated_at,
+                node_count: document.nodes.len(),
+                colors,
+                location: RecentProjectLocation::Autosave,
+                external_sha256: access
+                    .external_confirmation(id)
+                    .map(|bytes| sha256_hex(&bytes)),
+            });
+        }
+        for (id, source) in access.external_entries() {
+            if bytes_left == 0 {
+                complete = false;
+                break;
+            }
+            let cap = bytes_left.min(per_file);
+            let loaded = self.read_external_project(source, cap);
+            match loaded {
+                Ok((bytes, parsed)) => {
+                    bytes_left = bytes_left.saturating_sub(bytes.len() as u64);
+                    if let Some(project) = documents
+                        .iter_mut()
+                        .find(|project| project.document_id == id)
+                    {
+                        // A working autosave remains authoritative over the source.
+                        project.location = RecentProjectLocation::File;
+                    } else {
+                        let document = parsed.document;
+                        let updated_at = access.effective_time(id, &document.updated_at).to_owned();
+                        let mut colors = Vec::new();
+                        for node in &document.nodes {
+                            if let Some(color) = &node.color
+                                && !colors.contains(color)
+                                && colors.len() < 3
+                            {
+                                colors.push(color.clone());
+                            }
+                        }
+                        documents.push(RecentDocument {
+                            document_id: id.to_owned(),
+                            file_sha256: sha256_hex(&bytes),
+                            name: if document.name.trim().is_empty() {
+                                "未命名画布".into()
+                            } else {
+                                document.name
+                            },
+                            updated_at_millis: recent_access::parse_timestamp_millis(&updated_at),
+                            updated_at,
+                            node_count: document.nodes.len(),
+                            colors,
+                            location: RecentProjectLocation::File,
+                            external_sha256: access
+                                .external_confirmation(id)
+                                .map(|bytes| sha256_hex(&bytes)),
+                        });
+                    }
+                }
+                Err(_) => {
+                    bytes_left = bytes_left.saturating_sub(cap);
+                    if cap < per_file {
+                        complete = false;
+                    } else if !documents.iter().any(|project| project.document_id == id) {
+                        unreadable_count += 1;
+                    }
+                }
+            }
+        }
+        documents.sort_by(|a, b| {
+            recent_access::timestamp(&b.updated_at)
+                .cmp(&recent_access::timestamp(&a.updated_at))
+                .then_with(|| {
+                    access
+                        .rank(&a.document_id)
+                        .cmp(&access.rank(&b.document_id))
+                })
+                .then_with(|| a.document_id.cmp(&b.document_id))
+        });
+        let readable_count = documents.len();
+        documents.truncate(usize::from(request.limit));
+        Ok(ListDocumentsOutcome {
+            documents,
+            readable_count,
+            unreadable_count,
+            complete,
+            access_warning,
+        })
+    }
+
+    fn read_recent_access(&self) -> DesktopResult<(RecentAccess, bool)> {
+        let file = ManagedFile::new(ManagedDirectory::Projects, recent_access::FILE_NAME)
+            .map_err(|_| invalid_input("最近记录文件名无效"))?;
+        match self
+            .inner
+            .storage
+            .read_bounded(&file, recent_access::MAX_BYTES as u64 + 1)
+        {
+            Ok(bytes) => RecentAccess::parse(&bytes)
+                .map(|access| (access, true))
+                .map_err(|_| invalid_file("最近访问记录无效，原记录已保留")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok((RecentAccess::empty(), false))
+            }
+            Err(_) => Err(io_error("最近访问记录不可读，原记录已保留")),
+        }
+    }
+
+    fn write_recent_access(&self, index: &RecentAccess, exists: bool) -> DesktopResult<Durability> {
+        let bytes = index
+            .serialize()
+            .map_err(|_| io_error("最近访问记录无法序列化"))?;
+        if bytes.len() > recent_access::MAX_BYTES {
+            return Err(invalid_input("最近项目记录超出大小上限"));
+        }
+        let file = ManagedFile::new(ManagedDirectory::Projects, recent_access::FILE_NAME)
+            .map_err(|_| invalid_input("最近记录文件名无效"))?;
+        if exists {
+            match self
+                .inner
+                .storage
+                .write_atomic(&file, &bytes, WritePolicy::DURABLE)
+            {
+                Ok(()) => Ok(Durability::Synced),
+                Err(AtomicWriteError::AfterReplace(_)) => Ok(Durability::Unknown),
+                Err(AtomicWriteError::BeforeReplace(_)) => {
+                    Err(io_error("最近访问记录未保存，请重试（画布不受影响）"))
+                }
+            }
+        } else {
+            match self
+                .inner
+                .storage
+                .write_new(&file, &bytes, WritePolicy::DURABLE)
+            {
+                Ok(()) => Ok(Durability::Synced),
+                Err(NewWriteError::AfterReplace(_)) => Ok(Durability::Unknown),
+                Err(NewWriteError::AlreadyExists) => {
+                    Err(storage_conflict("最近访问记录已变化，请重试"))
+                }
+                Err(NewWriteError::BeforeReplace(_)) => {
+                    Err(io_error("最近访问记录未保存，请重试（画布不受影响）"))
+                }
+            }
+        }
+    }
+
+    fn read_external_project(
+        &self,
+        source: &recent_access::ExternalProject,
+        cap: u64,
+    ) -> DesktopResult<(Vec<u8>, document::ParsedDocument)> {
+        if !source.valid() {
+            return Err(invalid_input("外部项目引用无效"));
+        }
+        let bytes = ImportSource::read_explicit_file(Path::new(&source.path), cap)
+            .map_err(|_| invalid_file("外部项目文件不可读或超出上限"))?;
+        let parsed = document::parse_document(
+            &bytes,
+            Some(&source.source_document_id),
+            self.catalog(),
+            &self.inner.clock.now(),
+        )?;
+        Ok((bytes, parsed))
+    }
+
+    /// Prefer the managed autosave; restore a missing copy from its recorded,
+    /// read-only source while keeping the native identity stable.
+    pub fn open_recent_document(
+        &self,
+        request: OpenRecentDocumentRequest,
+    ) -> DesktopResult<OpenRecentDocumentOutcome> {
+        validate_uuid_v4(&request.document_id)?;
+        let mut engine = self.tasks();
+        let _recent = self
+            .inner
+            .recent_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match self.open_document(OpenDocumentRequest {
+            document_id: request.document_id.clone(),
+        }) {
+            Ok(opened) => {
+                return Ok(OpenRecentDocumentOutcome {
+                    opened,
+                    external_source: None,
+                });
+            }
+            Err(error) if error.code() == ErrorCode::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.ensure_tasks_loaded(&mut engine)?;
+        if engine.table.records().iter().any(|record| {
+            record.document_id == request.document_id
+                && (matches!(record.state, TaskState::Queued | TaskState::Running)
+                    || record.durability_warning)
+        }) {
+            return Err(storage_conflict(
+                "项目仍有生成任务或未确认任务记录，不能从外部文件恢复副本",
+            ));
+        }
+        drop(engine);
+        let (index, _) = self.read_recent_access()?;
+        let source = index
+            .external(&request.document_id)
+            .ok_or_else(|| not_found("最近项目不存在"))?;
+        let imported = self.import_document_target(
+            ImportDocumentRequest {
+                source_path: source.path.clone(),
+            },
+            Some(&request.document_id),
+            Some(&source.source_document_id),
+        )?;
+        Ok(OpenRecentDocumentOutcome {
+            opened: OpenDocumentOutcome {
+                document_id: imported.document_id,
+                revision: imported.revision,
+                document: imported.document,
+                session: imported.session,
+                diagnostics: imported.diagnostics,
+            },
+            external_source: Some(ExternalProjectSource {
+                path: source.path.clone(),
+                source_document_id: source.source_document_id.clone(),
+            }),
+        })
+    }
+
+    /// Match main's max(previous recent time, access/save time), independently
+    /// of document content and autosave durability. No candidate preparation
+    /// calls this: only an actual user adoption/open or successful export does.
+    pub fn record_document_access(
+        &self,
+        request: RecordDocumentAccessRequest,
+    ) -> DesktopResult<RecordDocumentAccessOutcome> {
+        validate_uuid_v4(&request.document_id)?;
+        let _recent = self
+            .inner
+            .recent_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // Keep retirement serialized through metadata publication. A retry for
+        // an already deleted document fails rather than creating a new entry.
+        let sessions = self.sessions();
+        let modified = match sessions.get(&request.document_id) {
+            Some(state) => state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .document
+                .updated_at
+                .clone(),
+            None => {
+                let bytes = self.read_document_bytes(&self.document_file(&request.document_id)?)?;
+                document::parse_document(
+                    &bytes,
+                    Some(&request.document_id),
+                    self.catalog(),
+                    &self.inner.clock.now(),
+                )?
+                .document
+                .updated_at
+            }
+        };
+        let accessed = match request.reason {
+            DocumentAccessReason::Opened => self.inner.clock.now(),
+            DocumentAccessReason::Saved => modified,
+        };
+        if recent_access::parse_timestamp_millis(&accessed).is_none() {
+            return Err(invalid_input("最近访问时间无效"));
+        }
+        let (mut index, exists) = self.read_recent_access()?;
+        index.record(request.document_id.clone(), accessed);
+        if let Some(source) = request.external_source {
+            let source = recent_access::ExternalProject {
+                path: source.path,
+                source_document_id: source.source_document_id,
+            };
+            self.read_external_project(&source, document::MAX_DOCUMENT_BYTES as u64 + 1)?;
+            index.attach(&request.document_id, source);
+        }
+        // Rewrite even unchanged values so retry confirms durability after an
+        // earlier AfterReplace, including a clock moving backwards.
+        let durability = self.write_recent_access(&index, exists)?;
+        Ok(RecordDocumentAccessOutcome {
+            document_id: request.document_id,
+            durability,
+        })
+    }
+
+    /// Delete the confirmed managed copy/recent entry; keep all external files,
+    /// media/history/tasks. T -> recent -> sessions -> document; active
+    /// work or unconfirmed edits refuse deletion without dropping the session.
+    pub fn delete_document(
+        &self,
+        request: DeleteDocumentRequest,
+    ) -> DesktopResult<DeleteDocumentOutcome> {
+        validate_uuid_v4(&request.document_id)?;
+        if request.expected_file_sha256.len() != 64
+            || !request
+                .expected_file_sha256
+                .bytes()
+                .all(|ch| ch.is_ascii_hexdigit())
+        {
+            return Err(invalid_input("项目确认摘要无效，请重新读取列表"));
+        }
+        let mut engine = self.tasks();
+        self.ensure_tasks_loaded(&mut engine)?;
+        if engine.table.records().iter().any(|record| {
+            record.document_id == request.document_id
+                && (matches!(record.state, TaskState::Queued | TaskState::Running)
+                    || record.durability_warning)
+        }) {
+            return Err(storage_conflict(
+                "项目仍有生成任务或未确认的任务记录，请先完成或取消并保存后再删除",
+            ));
+        }
+        let _recent = self
+            .inner
+            .recent_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (mut index, index_exists) = self.read_recent_access()?;
+        let external_confirmation = index
+            .external_confirmation(&request.document_id)
+            .map(|bytes| sha256_hex(&bytes));
+        if external_confirmation != request.expected_external_sha256
+            && !(request.confirm_absence && external_confirmation.is_none())
+        {
+            return Err(storage_conflict(
+                "最近项目的外部引用已变化，请重新读取并确认",
+            ));
+        }
+        let mut sessions = self.sessions();
+        let active = sessions.get(&request.document_id).cloned();
+        let state = active
+            .as_ref()
+            .map(|state| state.lock().unwrap_or_else(|p| p.into_inner()));
+        match (&state, request.expected_revision) {
+            (Some(state), Some(expected)) if state.revision != expected => {
+                return Err(revision_conflict(expected, state.revision));
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(storage_conflict("画布会话已变化，请重新确认删除"));
+            }
+            _ => {}
+        }
+        if state
+            .as_ref()
+            .is_some_and(|state| state.saving || state.needs_save || state.save_warning)
+        {
+            return Err(storage_conflict(
+                "画布有未保存或未确认内容，请先保存后再删除",
+            ));
+        }
+        let file = self.document_file(&request.document_id)?;
+        let bytes = if request.confirm_absence {
+            if active.is_some() {
+                return Err(storage_conflict("项目已有活动会话，不能确认已删除"));
+            }
+            None
+        } else {
+            match self.read_document_bytes(&file) {
+                Ok(bytes) => {
+                    if sha256_hex(&bytes) != request.expected_file_sha256 {
+                        return Err(storage_conflict("项目文件已变化，请重新读取列表并确认删除"));
+                    }
+                    document::parse_document(
+                        &bytes,
+                        Some(&request.document_id),
+                        self.catalog(),
+                        &self.inner.clock.now(),
+                    )?;
+                    Some(bytes)
+                }
+                Err(error) if error.code() == ErrorCode::NotFound => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let mut durability = match self.inner.storage.remove_document(&file, bytes.as_deref()) {
+            Ok(()) => Durability::Synced,
+            Err(AtomicWriteError::AfterReplace(_)) => Durability::Unknown,
+            Err(AtomicWriteError::BeforeReplace(_)) => {
+                return Err(io_error(
+                    "项目未删除：文件或目录已变化，或存储不可写，请重新读取后重试",
+                ));
+            }
+        };
+        // Once unlinked, also retire its live session so autosave cannot
+        // resurrect the deleted project, including an Unknown directory sync.
+        let session_closed = state.is_some();
+        drop(state);
+        sessions.remove(&request.document_id);
+        // Unlink has already happened. A later metadata failure is Unknown,
+        // never a pre-delete error; retry removes only the original record.
+        if index.forget(&request.document_id)
+            && !matches!(
+                self.write_recent_access(&index, index_exists),
+                Ok(Durability::Synced)
+            )
+        {
+            durability = Durability::Unknown;
+        }
+        Ok(DeleteDocumentOutcome {
+            document_id: request.document_id,
+            session_closed,
+            durability,
         })
     }
 
@@ -2541,6 +3262,7 @@ impl CoreApp {
         node.generation_error = Some("应用关闭后生成任务已中断，请重新生成".to_string());
         document.revision = revision;
         document.needs_save = true;
+        document.history.clear();
         Ok(())
     }
 
@@ -2592,6 +3314,7 @@ impl CoreApp {
         }
         document.revision = document.revision.checked_next()?;
         document.needs_save = true;
+        document.history.clear();
         Ok(true)
     }
 
@@ -4601,6 +5324,54 @@ impl CoreApp {
         }
     }
 
+    pub fn copy_graph_selection(
+        &self,
+        request: CopyGraphSelectionRequest,
+    ) -> DesktopResult<GraphSelection> {
+        let state = self.get_session(&request.document_id)?;
+        let state = state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.revision != request.expected_revision {
+            return Err(revision_conflict(request.expected_revision, state.revision));
+        }
+        let ids: BTreeSet<_> = request.node_ids.iter().collect();
+        if ids.is_empty()
+            || ids.len() > document::MAX_NODES
+            || ids.len() != request.node_ids.len()
+            || ids
+                .iter()
+                .any(|id| !state.document.nodes.iter().any(|node| &node.id == *id))
+        {
+            return Err(document::invalid_input(
+                "请选择 1 到 500 个存在且不重复的节点",
+            ));
+        }
+        let selection = GraphSelection {
+            marker: format!("drawcanvas:nodes:{}", Uuid::new_v4()),
+            nodes: state
+                .document
+                .nodes
+                .iter()
+                .filter(|node| ids.contains(&node.id))
+                .cloned()
+                .collect(),
+            connections: state
+                .document
+                .connections
+                .iter()
+                .filter(|edge| ids.contains(&edge.from) && ids.contains(&edge.to))
+                .cloned()
+                .collect(),
+        };
+        if serde_json::to_vec(&selection)
+            .map_err(|_| document::invalid_input("无法编码节点剪贴板"))?
+            .len()
+            > document::MAX_DOCUMENT_BYTES
+        {
+            return Err(document::invalid_input("复制的节点超过 20 MiB"));
+        }
+        Ok(selection)
+    }
+
     pub fn apply_graph_operation(
         &self,
         request: ApplyGraphOperationRequest,
@@ -4626,7 +5397,14 @@ impl CoreApp {
             &self.inner.clock.now(),
         )?;
         if applied.changed {
-            state.revision = state.revision.checked_next()?;
+            let revision = state.revision.checked_next()?;
+            if state.document.nodes != applied.document.nodes
+                || state.document.connections != applied.document.connections
+            {
+                let snapshot = GraphSnapshot::capture(&state.document)?;
+                state.history.record(snapshot);
+            }
+            state.revision = revision;
             state.document = applied.document;
             state.needs_save = true;
             let nodes_after: BTreeSet<String> = state
@@ -4645,9 +5423,68 @@ impl CoreApp {
         })
     }
 
-    pub fn save_document(&self, request: SaveDocumentRequest) -> DesktopResult<SaveOutcome> {
+    /// Restore only a trusted session graph snapshot. Revision/time continue
+    /// forwards, the viewport and save-warning responsibility remain current.
+    pub fn move_graph_history(
+        &self,
+        request: MoveGraphHistoryRequest,
+    ) -> DesktopResult<ApplyGraphOperationOutcome> {
+        let mut engine = self.tasks();
+        self.ensure_tasks_loaded(&mut engine)?;
         let state = self.get_session(&request.document_id)?;
+        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.revision != request.expected_revision {
+            return Err(revision_conflict(request.expected_revision, state.revision));
+        }
+        if engine.table.records().iter().any(|record| {
+            record.document_id == request.document_id
+                && (matches!(record.state, TaskState::Queued | TaskState::Running)
+                    || record.durability_warning)
+        }) {
+            return Err(storage_conflict(
+                "项目仍有生成任务或未确认任务记录，请完成或取消后再撤销／重做",
+            ));
+        }
+        let mut affected = Vec::new();
+        if let Some(snapshot) = state.history.peek(request.redo) {
+            let mut next = state.document.clone();
+            snapshot.restore(&mut next)?;
+            next.updated_at = self.inner.clock.now();
+            document::validate_document(&next, self.catalog())?;
+            let revision = state.revision.checked_next()?;
+            let current = GraphSnapshot::capture(&state.document)?;
+            let before: BTreeSet<_> = state
+                .document
+                .nodes
+                .iter()
+                .map(|node| node.id.clone())
+                .collect();
+            let after: BTreeSet<_> = next.nodes.iter().map(|node| node.id.clone()).collect();
+            affected = before.union(&after).cloned().collect();
+            state.history.moved(request.redo, current);
+            state.document = next;
+            state.revision = revision;
+            state.needs_save = true;
+            self.bump_node_lifecycles(&request.document_id, &before, &after);
+        }
+        Ok(ApplyGraphOperationOutcome {
+            revision: state.revision,
+            affected_node_ids: affected,
+            document: state.document.clone(),
+            session: state.session(),
+        })
+    }
+
+    pub fn save_document(&self, request: SaveDocumentRequest) -> DesktopResult<SaveOutcome> {
         let file = self.document_file(&request.document_id)?;
+        // Admission and session retirement share the map lock. A save must
+        // mark itself in flight before delete/close can remove its session;
+        // an Arc cloned before retirement cannot later recreate the file.
+        let sessions = self.sessions();
+        let state = sessions
+            .get(&request.document_id)
+            .cloned()
+            .ok_or_else(|| not_found("画布会话不存在"))?;
         let (document, attempted, first_publish) = {
             let mut state = state
                 .lock()
@@ -4661,6 +5498,7 @@ impl CoreApp {
             state.saving = true;
             (state.document.clone(), state.revision, !state.has_file)
         };
+        drop(sessions);
 
         let bytes = match document::serialize_document(&document, self.catalog()) {
             Ok(bytes) => bytes,
@@ -4681,6 +5519,49 @@ impl CoreApp {
                 .map_err(SaveWrite::Atomic)
         };
         self.commit_save(&state, attempted, write)
+    }
+
+    /// Export a validated snapshot to the user's selected external file.
+    /// This never changes the managed save state, revision or media references.
+    /// Like main's save-file command, the file contains JSON, not a media bundle.
+    pub fn export_document(
+        &self,
+        request: ExportDocumentRequest,
+    ) -> DesktopResult<ExportDocumentOutcome> {
+        let _gate = self
+            .inner
+            .export_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let path = Path::new(&request.target_path);
+        if !path.is_absolute()
+            || !path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("drawcanvas"))
+        {
+            return Err(invalid_input("请选择绝对路径的 .drawcanvas 文件"));
+        }
+        let snapshot = self.get_document_snapshot(GetDocumentSnapshotRequest {
+            document_id: request.document_id,
+        })?;
+        if snapshot.session.revision != request.expected_revision {
+            return Err(revision_conflict(
+                request.expected_revision,
+                snapshot.session.revision,
+            ));
+        }
+        let bytes = document::serialize_document(&snapshot.document, self.catalog())?;
+        let durability = match self.inner.storage.export_document(path, &bytes) {
+            Ok(()) => Durability::Synced,
+            Err(AtomicWriteError::AfterReplace(_)) => Durability::Unknown,
+            Err(AtomicWriteError::BeforeReplace(_)) => {
+                return Err(io_error("无法保存项目文件，请检查所选位置（原文件未替换）"));
+            }
+        };
+        Ok(ExportDocumentOutcome {
+            revision: snapshot.session.revision,
+            durability,
+        })
     }
 
     fn finish_saving(&self, state: &Arc<Mutex<DocumentState>>) {
@@ -4772,6 +5653,13 @@ impl CoreApp {
             .and_then(|value| value.to_str())
             .map(str::to_ascii_lowercase)
             .ok_or_else(|| invalid_file("媒体扩展名无效"))?;
+        // Local imports accept the main UI's .jpeg alias; managed names retain
+        // the frozen .jpg whitelist, with the same JPEG magic/size validation.
+        let extension = if extension == "jpeg" {
+            String::from("jpg")
+        } else {
+            extension
+        };
         let kind = ManagedMediaKind::from_extension(&extension)
             .ok_or_else(|| invalid_file("媒体扩展名不在白名单"))?;
         let bytes =
@@ -4835,6 +5723,137 @@ impl CoreApp {
         &self,
         request: ImportDocumentRequest,
     ) -> DesktopResult<ImportDocumentOutcome> {
+        self.import_document_target(request, None, None)
+    }
+
+    /// File-picker open deduplicates by source document identity. Explicit
+    /// import_document remains the API for making an independent copy.
+    /// Existing autosaves remain authoritative; external edits are not merged.
+    pub fn open_project_file(
+        &self,
+        request: ImportDocumentRequest,
+    ) -> DesktopResult<OpenProjectFileOutcome> {
+        let (source, parsed) = self.read_import_document(&request)?;
+        let external_source = ExternalProjectSource {
+            path: request.source_path,
+            source_document_id: parsed.document.id.clone(),
+        };
+        if !(recent_access::ExternalProject {
+            path: external_source.path.clone(),
+            source_document_id: external_source.source_document_id.clone(),
+        })
+        .valid()
+        {
+            return Err(invalid_file("项目来源路径或文档身份无效"));
+        }
+        let mut engine = self.tasks();
+        let _recent = self
+            .inner
+            .recent_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // Do not guess a fresh identity when a corrupt index may hide a
+        // previously imported (remapped) native identity.
+        let (index, _) = self.read_recent_access()?;
+        let mut targets: BTreeSet<String> = index
+            .source_targets(&parsed.document.id)
+            .map(str::to_owned)
+            .collect();
+        let native_source_id = validate_uuid_v4(&parsed.document.id).is_ok();
+        if native_source_id
+            && (self.sessions().contains_key(&parsed.document.id)
+                || self
+                    .inner
+                    .storage
+                    .exists(&self.document_file(&parsed.document.id)?))
+        {
+            targets.insert(parsed.document.id.clone());
+        }
+        if targets.len() > 1 {
+            return Err(storage_conflict(
+                "同一来源对应多个本地项目，请从最近项目选择要继续的副本",
+            ));
+        }
+        let target = match targets.into_iter().next() {
+            Some(id) => id,
+            None if native_source_id => parsed.document.id.clone(),
+            None => self.allocate_document_id()?,
+        };
+        if self.sessions().contains_key(&target) {
+            let snapshot = self.get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: target,
+            })?;
+            return Ok(OpenProjectFileOutcome {
+                opened: OpenDocumentOutcome {
+                    document_id: snapshot.document.id.clone(),
+                    revision: snapshot.session.revision,
+                    document: snapshot.document,
+                    session: snapshot.session,
+                    diagnostics: Vec::new(),
+                },
+                external_source,
+                already_open: true,
+            });
+        }
+        match self.open_document(OpenDocumentRequest {
+            document_id: target.clone(),
+        }) {
+            Ok(opened) => {
+                return Ok(OpenProjectFileOutcome {
+                    opened,
+                    external_source,
+                    already_open: false,
+                });
+            }
+            Err(error) if error.code() == ErrorCode::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.ensure_tasks_loaded(&mut engine)?;
+        if engine.table.records().iter().any(|record| {
+            record.document_id == target
+                && (matches!(record.state, TaskState::Queued | TaskState::Running)
+                    || record.durability_warning)
+        }) {
+            return Err(storage_conflict(
+                "项目仍有生成任务或未确认任务记录，不能从外部文件恢复副本",
+            ));
+        }
+        drop(engine);
+        // Use the exact parsed bytes that selected the identity; media reads
+        // retain the same anchored source directory.
+        let imported = self.import_prepared_document(source, parsed, Some(&target))?;
+        Ok(OpenProjectFileOutcome {
+            opened: OpenDocumentOutcome {
+                document_id: imported.document_id,
+                revision: imported.revision,
+                document: imported.document,
+                session: imported.session,
+                diagnostics: imported.diagnostics,
+            },
+            external_source,
+            already_open: false,
+        })
+    }
+
+    fn import_document_target(
+        &self,
+        request: ImportDocumentRequest,
+        target_id: Option<&str>,
+        expected_source_id: Option<&str>,
+    ) -> DesktopResult<ImportDocumentOutcome> {
+        let (source, parsed) = self.read_import_document(&request)?;
+        if expected_source_id.is_some_and(|id| id != parsed.document.id) {
+            return Err(storage_conflict(
+                "外部项目身份已变化，请通过打开文件重新选择",
+            ));
+        }
+        self.import_prepared_document(source, parsed, target_id)
+    }
+
+    fn read_import_document(
+        &self,
+        request: &ImportDocumentRequest,
+    ) -> DesktopResult<(ImportSource, document::ParsedDocument)> {
         let source_path = PathBuf::from(&request.source_path);
         let extension = source_path
             .extension()
@@ -4859,11 +5878,32 @@ impl CoreApp {
             .map_err(|error| {
                 map_source_read_error(error, "导入源文件不存在", "导入源不可读或超过 20 MB")
             })?;
+        let parsed =
+            document::parse_document(&source_bytes, None, self.catalog(), &self.inner.clock.now())?;
+        Ok((source, parsed))
+    }
+
+    fn import_prepared_document(
+        &self,
+        source: ImportSource,
+        parsed: document::ParsedDocument,
+        target_id: Option<&str>,
+    ) -> DesktopResult<ImportDocumentOutcome> {
         let now = self.inner.clock.now();
-        let parsed = document::parse_document(&source_bytes, None, self.catalog(), &now)?;
         let source_document_id = parsed.document.id.clone();
         let mut diagnostics = parsed.diagnostics;
-        let document_id = self.allocate_document_id()?;
+        let document_id = match target_id {
+            Some(id) => {
+                validate_uuid_v4(id)?;
+                if self.sessions().contains_key(id)
+                    || self.inner.storage.exists(&self.document_file(id)?)
+                {
+                    return Err(storage_conflict("最近项目已有副本或活动会话，恢复未执行"));
+                }
+                id.to_owned()
+            }
+            None => self.allocate_document_id()?,
+        };
 
         let ImportedMediaBatch {
             mapping,
@@ -4876,15 +5916,17 @@ impl CoreApp {
         rewrite_media_references(&mut document, &mapping);
         document.id = document_id.clone();
         document.updated_at = now.clone();
-        diagnostics.push(ImportDiagnostic {
-            code: ImportDiagnosticCode::DocumentIdReassigned,
-            node_id: None,
-            field: None,
-            source_file_name: None,
-            file_name: None,
-            source_document_id: Some(source_document_id.clone()),
-            new_document_id: Some(document_id.clone()),
-        });
+        if source_document_id != document_id {
+            diagnostics.push(ImportDiagnostic {
+                code: ImportDiagnosticCode::DocumentIdReassigned,
+                node_id: None,
+                field: None,
+                source_file_name: None,
+                file_name: None,
+                source_document_id: Some(source_document_id.clone()),
+                new_document_id: Some(document_id.clone()),
+            });
+        }
         // B2: published media is never deleted on a later failure in this
         // import. "This attempt created it" does not prove another document
         // has not already reused it; orphans are reclaimed in a later phase.
@@ -4905,6 +5947,7 @@ impl CoreApp {
             }
         };
         let state = DocumentState {
+            history: GraphHistory::default(),
             document: document.clone(),
             revision: DocumentRevision::new(0)?,
             last_confirmed_revision: last_confirmed,
@@ -5524,6 +6567,8 @@ mod tests {
 
     fn empty_session() -> DocumentSession {
         DocumentSession {
+            undo_depth: 0,
+            redo_depth: 0,
             document_id: "33333333-3333-4333-8333-333333333333".into(),
             revision: DocumentRevision(2),
             last_confirmed_revision: Some(DocumentRevision(1)),
@@ -5908,6 +6953,47 @@ mod tests {
     }
 
     impl crate::runtime::Storage for FaultStorage {
+        fn list_files(
+            &self,
+            directory: ManagedDirectory,
+            max_entries: usize,
+        ) -> std::io::Result<crate::managed::DirectoryListing> {
+            self.inner.list_files(directory, max_entries)
+        }
+
+        fn remove_document(
+            &self,
+            file: &ManagedFile,
+            expected: Option<&[u8]>,
+        ) -> Result<(), AtomicWriteError> {
+            match self.take() {
+                FaultMode::BeforeOnce => Err(AtomicWriteError::BeforeReplace(
+                    std::io::Error::other("injected unlink failure"),
+                )),
+                FaultMode::AfterOnce | FaultMode::AfterAtomicOnce => {
+                    self.inner.remove_document(file, expected)?;
+                    Err(AtomicWriteError::AfterReplace(std::io::Error::other(
+                        "injected directory sync failure",
+                    )))
+                }
+                FaultMode::None => self.inner.remove_document(file, expected),
+            }
+        }
+        fn export_document(&self, path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
+            match self.take() {
+                FaultMode::BeforeOnce => Err(AtomicWriteError::BeforeReplace(
+                    std::io::Error::other("injected export failure"),
+                )),
+                FaultMode::AfterOnce | FaultMode::AfterAtomicOnce => {
+                    self.inner.export_document(path, bytes)?;
+                    Err(AtomicWriteError::AfterReplace(std::io::Error::other(
+                        "injected export sync failure",
+                    )))
+                }
+                FaultMode::None => self.inner.export_document(path, bytes),
+            }
+        }
+
         fn read_bounded(&self, file: &ManagedFile, max_bytes: u64) -> std::io::Result<Vec<u8>> {
             self.inner.read_bounded(file, max_bytes)
         }
@@ -6072,6 +7158,2581 @@ mod tests {
         let storage = make_storage(&layout);
         let app = app_with_layout(layout.clone(), storage);
         (app, layout)
+    }
+
+    #[test]
+    fn deleting_another_saved_project_keeps_current_session_media_and_history() {
+        let layout = test_layout("delete-project-scope");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let first = app
+            .create_document(CreateDocumentRequest {
+                name: Some("待删除".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let second = app
+            .create_document(CreateDocumentRequest {
+                name: Some("保留".into()),
+                document_id: None,
+            })
+            .unwrap();
+        for document in [&first, &second] {
+            app.save_document(SaveDocumentRequest {
+                document_id: document.document_id.clone(),
+                expected_revision: document.revision,
+            })
+            .unwrap();
+        }
+        app.close_document(CloseDocumentRequest {
+            document_id: first.document_id.clone(),
+            expected_revision: first.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let first_file = layout
+            .root()
+            .join(format!("projects/{}.drawcanvas", first.document_id));
+        let second_file = layout
+            .root()
+            .join(format!("projects/{}.drawcanvas", second.document_id));
+        let second_bytes = std::fs::read(&second_file).unwrap();
+        let media = layout
+            .root()
+            .join("library/images/00000000-0000-4000-8000-000000000001.png");
+        let history = layout.root().join("history/synthetic-history.json");
+        std::fs::write(&media, mock_png()).unwrap();
+        std::fs::write(&history, b"[]").unwrap();
+        let listing = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        let target = listing
+            .documents
+            .iter()
+            .find(|item| item.document_id == first.document_id)
+            .unwrap();
+        let deleted = app
+            .delete_document(DeleteDocumentRequest {
+                expected_external_sha256: None,
+                document_id: target.document_id.clone(),
+                expected_file_sha256: target.file_sha256.clone(),
+                expected_revision: None,
+                confirm_absence: false,
+            })
+            .unwrap();
+        assert_eq!(deleted.durability, Durability::Synced);
+        assert!(!deleted.session_closed);
+        assert!(!first_file.exists());
+        assert_eq!(std::fs::read(&second_file).unwrap(), second_bytes);
+        assert_eq!(std::fs::read(media).unwrap(), mock_png());
+        assert_eq!(std::fs::read(history).unwrap(), b"[]");
+        assert_eq!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: second.document_id
+            })
+            .unwrap()
+            .session
+            .revision,
+            second.revision
+        );
+        assert_eq!(
+            app.list_documents(ListDocumentsRequest { limit: 100 })
+                .unwrap()
+                .readable_count,
+            1
+        );
+        assert_eq!(
+            app.open_document(OpenDocumentRequest {
+                document_id: first.document_id
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::NotFound
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    fn delete_request(
+        app: &CoreApp,
+        id: &str,
+        revision: Option<DocumentRevision>,
+    ) -> DeleteDocumentRequest {
+        let bytes = app
+            .read_document_bytes(&app.document_file(id).unwrap())
+            .unwrap();
+        DeleteDocumentRequest {
+            expected_external_sha256: app
+                .read_recent_access()
+                .unwrap()
+                .0
+                .external_confirmation(id)
+                .map(|bytes| sha256_hex(&bytes)),
+            document_id: id.into(),
+            expected_file_sha256: sha256_hex(&bytes),
+            expected_revision: revision,
+            confirm_absence: false,
+        }
+    }
+
+    #[test]
+    fn active_project_deletion_checks_revisions_preserves_failures_and_cannot_resurrect() {
+        let layout = test_layout("delete-active");
+        let storage = Arc::new(FaultStorage::new(&layout, FaultMode::None));
+        let app = app_with_layout(layout.clone(), storage.clone());
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("当前".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: created.document_id.clone(),
+            expected_revision: created.revision,
+        })
+        .unwrap();
+        let request = delete_request(&app, &created.document_id, Some(created.revision));
+        let path = layout
+            .root()
+            .join(format!("projects/{}.drawcanvas", created.document_id));
+        let changed = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: created.document_id.clone(),
+                expected_revision: created.revision,
+                operation: GraphOperation::SetViewport {
+                    viewport: CanvasViewport {
+                        x: 10.0,
+                        y: 20.0,
+                        zoom: 1.0,
+                        extra: BTreeMap::new(),
+                    },
+                },
+            })
+            .unwrap();
+        assert_eq!(
+            app.delete_document(request.clone()).unwrap_err().code(),
+            ErrorCode::StorageConflict
+        );
+        let mut dirty = request.clone();
+        dirty.expected_revision = Some(changed.revision);
+        assert_eq!(
+            app.delete_document(dirty.clone()).unwrap_err().code(),
+            ErrorCode::StorageConflict
+        );
+        app.save_document(SaveDocumentRequest {
+            document_id: created.document_id.clone(),
+            expected_revision: changed.revision,
+        })
+        .unwrap();
+        assert_eq!(
+            app.delete_document(dirty).unwrap_err().code(),
+            ErrorCode::StorageConflict,
+            "changed file bytes need a new confirmation"
+        );
+        let request = delete_request(&app, &created.document_id, Some(changed.revision));
+        let bytes = std::fs::read(&path).unwrap();
+        storage.set(FaultMode::BeforeOnce);
+        assert_eq!(
+            app.delete_document(request.clone()).unwrap_err().code(),
+            ErrorCode::IoError
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: created.document_id.clone()
+            })
+            .is_ok()
+        );
+        storage.set(FaultMode::AfterOnce);
+        let deleted = app.delete_document(request.clone()).unwrap();
+        assert_eq!(deleted.durability, Durability::Unknown);
+        assert!(deleted.session_closed);
+        assert!(!path.exists());
+        assert_eq!(
+            app.save_document(SaveDocumentRequest {
+                document_id: created.document_id.clone(),
+                expected_revision: changed.revision
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::NotFound
+        );
+        let retry = DeleteDocumentRequest {
+            expected_revision: None,
+            confirm_absence: true,
+            ..request.clone()
+        };
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(
+            app.delete_document(retry.clone()).is_err(),
+            "absence retry never deletes a reappeared file"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        app.delete_document(DeleteDocumentRequest {
+            expected_revision: None,
+            ..request
+        })
+        .unwrap();
+        assert_eq!(
+            app.delete_document(retry).unwrap().durability,
+            Durability::Synced
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_admission_and_deletion_cannot_resurrect_a_retired_document() {
+        let layout = test_layout("delete-save-admission");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("并发保存".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: created.document_id.clone(),
+            expected_revision: created.revision,
+        })
+        .unwrap();
+        let request = delete_request(&app, &created.document_id, Some(created.revision));
+        let state = app.get_session(&created.document_id).unwrap();
+        let blocked_state = state.lock().unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let saver = {
+            let app = app.clone();
+            let id = created.document_id.clone();
+            std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                app.save_document(SaveDocumentRequest {
+                    document_id: id,
+                    expected_revision: created.revision,
+                })
+            })
+        };
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        // Hold the document so save admission is deterministically in flight
+        // while deletion races it, without a sleep or storage timing guess.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let admitted = loop {
+            if matches!(
+                app.inner.sessions.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        let deleter = {
+            let app = app.clone();
+            let request = request.clone();
+            std::thread::spawn(move || app.delete_document(request))
+        };
+        drop(blocked_state);
+        assert!(saver.join().unwrap().is_ok());
+        let result = deleter.join().unwrap();
+        assert!(
+            admitted,
+            "save admission must serialize with session retirement"
+        );
+        if let Err(error) = result {
+            assert_eq!(error.code(), ErrorCode::StorageConflict);
+            app.delete_document(request).unwrap();
+        }
+        assert!(
+            !layout
+                .root()
+                .join(format!("projects/{}.drawcanvas", created.document_id))
+                .exists()
+        );
+        assert!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: created.document_id
+            })
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deletion_refuses_links_changed_bytes_and_rebound_directories() {
+        use std::os::unix::fs::symlink;
+        for scenario in 0..3 {
+            let layout = test_layout(&format!("delete-boundary-{scenario}"));
+            let id = "00000000-0000-4000-8000-000000000001";
+            let file_name = format!("{id}.drawcanvas");
+            let target = layout.root().join("projects").join(&file_name);
+            let outside = layout.root().join("outside");
+            let target_hook = target.clone();
+            let root_hook = layout.root().to_path_buf();
+            let outside_hook = outside.clone();
+            let hooks = crate::managed::TestHooks {
+                before_remove: Some(Box::new(move |_| match scenario {
+                    0 => {
+                        std::fs::rename(&target_hook, target_hook.with_extension("original"))
+                            .unwrap();
+                        symlink(outside_hook.join(&file_name), &target_hook).unwrap();
+                    }
+                    1 => std::fs::write(&target_hook, b"external changed bytes").unwrap(),
+                    _ => {
+                        std::fs::rename(
+                            root_hook.join("projects"),
+                            root_hook.join("projects-original"),
+                        )
+                        .unwrap();
+                        symlink(&outside_hook, root_hook.join("projects")).unwrap();
+                    }
+                })),
+                ..Default::default()
+            };
+            let storage = Arc::new(FileStorage::open_with_hooks(&layout, hooks).unwrap());
+            let app = app_with_layout(layout.clone(), storage);
+            let created = app
+                .create_document(CreateDocumentRequest {
+                    name: Some("边界".into()),
+                    document_id: Some(id.into()),
+                })
+                .unwrap();
+            app.save_document(SaveDocumentRequest {
+                document_id: id.into(),
+                expected_revision: created.revision,
+            })
+            .unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            let outside_file = outside.join(format!("{id}.drawcanvas"));
+            std::fs::write(&outside_file, b"outside data").unwrap();
+            let request = delete_request(&app, id, Some(created.revision));
+            assert!(app.delete_document(request).is_err());
+            assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside data");
+            assert!(
+                app.get_document_state(GetDocumentStateRequest {
+                    document_id: id.into()
+                })
+                .is_ok()
+            );
+            if scenario == 1 {
+                assert_eq!(std::fs::read(&target).unwrap(), b"external changed bytes");
+            }
+            let _ = std::fs::remove_dir_all(layout.root());
+        }
+    }
+
+    #[test]
+    fn pending_generation_refuses_project_deletion_even_after_its_status_is_saved() {
+        let (app, layout) = task_app(
+            "delete-task",
+            MockTaskBackend::success_after(std::time::Duration::ZERO),
+            Arc::new(MutableClock::new(0)),
+        );
+        seed_image_task_config(&app);
+        let id = image_task_document(&app);
+        let task = app.submit_image_task(image_task_request(&id)).unwrap();
+        let revision = app
+            .get_document_state(GetDocumentStateRequest {
+                document_id: id.clone(),
+            })
+            .unwrap()
+            .session
+            .revision;
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: revision,
+        })
+        .unwrap();
+        let request = delete_request(&app, &id, Some(revision));
+        assert_eq!(
+            app.delete_document(request).unwrap_err().code(),
+            ErrorCode::StorageConflict
+        );
+        assert_eq!(
+            app.get_task(GetTaskRequest {
+                task_id: task.task_id
+            })
+            .unwrap()
+            .task
+            .state,
+            TaskState::Queued
+        );
+        assert!(
+            layout
+                .root()
+                .join(format!("projects/{id}.drawcanvas"))
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn grouping_is_one_history_step_and_save_reopen_preserves_media_bytes() {
+        let layout = test_layout("group-images-roundtrip");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let source = layout.root().join("group-source.png");
+        std::fs::write(&source, mock_png()).unwrap();
+        let mut files = Vec::new();
+        for _ in 0..2 {
+            files.push(
+                app.import_media(ImportMediaRequest {
+                    source_path: source.to_string_lossy().into_owned(),
+                })
+                .unwrap()
+                .file_name,
+            );
+        }
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("grouping".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let apply = |operation| {
+            app.apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: app
+                    .get_document_state(GetDocumentStateRequest {
+                        document_id: id.clone(),
+                    })
+                    .unwrap()
+                    .session
+                    .revision,
+                operation,
+            })
+            .unwrap()
+        };
+        for (i, file) in files.iter().enumerate() {
+            apply(GraphOperation::AddNode {node:serde_json::from_value(serde_json::json!({"id":format!("image{i}"),"type":"image","title":format!("图片 {i}"),"x":i as f64*400.0,"y":20,"imageFileName":file,"future":{"keep":i}})).unwrap()});
+        }
+        apply(GraphOperation::AddNode {
+            node: serde_json::from_value(
+                serde_json::json!({"id":"g","type":"generator","title":"生成器","x":900,"y":20}),
+            )
+            .unwrap(),
+        });
+        apply(GraphOperation::Connect {
+            from: "image0".into(),
+            to: "g".into(),
+        });
+        let before = apply(GraphOperation::Connect {
+            from: "image1".into(),
+            to: "g".into(),
+        });
+        // A failed authoritative selection does not consume a step or revision.
+        assert!(
+            app.apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: before.revision,
+                operation: GraphOperation::GroupImages {
+                    node_ids: vec!["image0".into(), "g".into()]
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: id.clone()
+            })
+            .unwrap()
+            .session,
+            before.session
+        );
+        let grouped = apply(GraphOperation::GroupImages {
+            node_ids: vec!["image1".into(), "image0".into()],
+        });
+        assert_eq!(grouped.revision.value(), before.revision.value() + 1);
+        assert_eq!(grouped.session.undo_depth, before.session.undo_depth + 1);
+        assert_eq!(grouped.document.nodes.len(), 2);
+        assert_eq!(grouped.document.connections.len(), 1);
+        let folder = grouped.document.nodes.last().unwrap();
+        assert_eq!(folder.image_file_names.as_ref(), Some(&files));
+        assert_eq!(grouped.document.connections[0].from, folder.id);
+        let undone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: grouped.revision,
+                redo: false,
+            })
+            .unwrap();
+        let mut expected = before.document;
+        expected.updated_at = undone.document.updated_at.clone();
+        assert_eq!(undone.document, expected);
+        let redone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: undone.revision,
+                redo: true,
+            })
+            .unwrap();
+        assert_eq!(redone.document.nodes, grouped.document.nodes);
+        assert_eq!(redone.document.connections, grouped.document.connections);
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let reopened = app
+            .open_document(OpenDocumentRequest { document_id: id })
+            .unwrap();
+        assert_eq!(reopened.document.nodes, grouped.document.nodes);
+        assert_eq!(reopened.session.undo_depth, 0);
+        for file in files {
+            assert_eq!(
+                app.read_image_media(ReadImageMediaRequest { file_name: file })
+                    .unwrap()
+                    .bytes,
+                mock_png()
+            );
+        }
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn imported_image_batch_has_one_revision_and_history_step_and_persists_across_reopen() {
+        let layout = test_layout("image-node-import");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: None,
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let apply = |operation| {
+            let revision = app
+                .get_document_state(GetDocumentStateRequest {
+                    document_id: id.clone(),
+                })
+                .unwrap()
+                .session
+                .revision;
+            app.apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: revision,
+                operation,
+            })
+            .unwrap()
+        };
+        apply(GraphOperation::AddNode {
+            node: document::empty_node(
+                CanvasNodeType::Image,
+                "i".into(),
+                "empty".into(),
+                10.0,
+                20.0,
+            ),
+        });
+        let before = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        let source = layout.root().join("source.png");
+        std::fs::write(&source, mock_png()).unwrap();
+        let mut images = Vec::new();
+        for title in ["first", "second"] {
+            let media = app
+                .import_media(ImportMediaRequest {
+                    source_path: source.to_string_lossy().into_owned(),
+                })
+                .unwrap();
+            images.push(ImportedImage {
+                file_name: media.file_name,
+                title: title.into(),
+            });
+        }
+        let imported = apply(GraphOperation::ImportImagesIntoNode {
+            node_id: "i".into(),
+            images: images.clone(),
+        });
+        assert_eq!(
+            imported.revision.value(),
+            before.session.revision.value() + 1
+        );
+        assert_eq!(imported.session.undo_depth, before.session.undo_depth + 1);
+        assert_eq!(imported.document.nodes.len(), 2);
+        assert!(
+            app.apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: before.session.revision,
+                operation: GraphOperation::ImportImagesIntoNode {
+                    node_id: "i".into(),
+                    images
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: id.clone()
+            })
+            .unwrap()
+            .session,
+            imported.session
+        );
+        let undone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: imported.revision,
+                redo: false,
+            })
+            .unwrap();
+        assert_eq!(undone.document.nodes, before.document.nodes);
+        let redone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: undone.revision,
+                redo: true,
+            })
+            .unwrap();
+        assert_eq!(redone.document.nodes, imported.document.nodes);
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let reopened = app
+            .open_document(OpenDocumentRequest { document_id: id })
+            .unwrap();
+        assert_eq!(reopened.document.nodes, imported.document.nodes);
+        assert_eq!(reopened.session.undo_depth, 0);
+        for image in &reopened.document.nodes {
+            assert_eq!(
+                app.read_image_media(ReadImageMediaRequest {
+                    file_name: image.image_file_name.clone().unwrap()
+                })
+                .unwrap()
+                .bytes,
+                mock_png()
+            );
+        }
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn clipboard_snapshot_pastes_one_atomic_history_step_with_fresh_ids_and_internal_edges() {
+        let layout = test_layout("graph-clipboard-roundtrip");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("clipboard".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let apply = |operation| {
+            app.apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: app
+                    .get_document_state(GetDocumentStateRequest {
+                        document_id: id.clone(),
+                    })
+                    .unwrap()
+                    .session
+                    .revision,
+                operation,
+            })
+            .unwrap()
+        };
+        for value in [
+            serde_json::json!({"id":"p","type":"prompt","title":"提示词","subtitle":"COPIED\n你好","x":-100.5,"y":10,"width":300,"height":200,"generationBatchId":"old-batch","generationBatchIndex":2,"future":{"keep":true}}),
+            serde_json::json!({"id":"g","type":"generator","title":"生成器","x":300,"y":100}),
+            serde_json::json!({"id":"other","type":"generator","title":"外部节点","x":800,"y":100}),
+        ] {
+            apply(GraphOperation::AddNode {
+                node: serde_json::from_value(value).unwrap(),
+            });
+        }
+        apply(GraphOperation::Connect {
+            from: "p".into(),
+            to: "g".into(),
+        });
+        let original = apply(GraphOperation::Connect {
+            from: "p".into(),
+            to: "other".into(),
+        });
+        let copy = app
+            .copy_graph_selection(CopyGraphSelectionRequest {
+                document_id: id.clone(),
+                expected_revision: original.revision,
+                node_ids: vec!["g".into(), "p".into()],
+            })
+            .unwrap();
+        assert!(copy.marker.starts_with("drawcanvas:nodes:"));
+        assert_eq!((copy.nodes.len(), copy.connections.len()), (2, 1));
+        assert_eq!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: id.clone()
+            })
+            .unwrap()
+            .session,
+            original.session
+        );
+        let edited = apply(GraphOperation::UpdateNode {
+            node_id: "p".into(),
+            patch: NodePatch {
+                subtitle: Patch::Set("CHANGED AFTER COPY".into()),
+                ..NodePatch::default()
+            },
+        });
+        let pasted = apply(GraphOperation::PasteNodes {
+            selection: copy.clone(),
+            x: 1000.0,
+            y: 800.0,
+        });
+        assert_eq!(pasted.revision.value(), edited.revision.value() + 1);
+        assert_eq!(pasted.session.undo_depth, edited.session.undo_depth + 1);
+        assert_eq!(pasted.affected_node_ids.len(), 2);
+        let p = &pasted.document.nodes[3];
+        let g = &pasted.document.nodes[4];
+        assert_eq!(p.subtitle.as_deref(), Some("COPIED\n你好"));
+        assert_eq!(p.extra, copy.nodes[0].extra);
+        assert_eq!((p.x, p.y, g.x, g.y), (664.0, 614.0, 1064.0, 704.0));
+        assert_eq!(
+            (p.generation_batch_id.as_ref(), p.generation_batch_index),
+            (None, None)
+        );
+        assert_ne!(p.id, "p");
+        assert_ne!(g.id, "g");
+        let edge = &pasted.document.connections[2];
+        assert_eq!((&edge.from, &edge.to), (&p.id, &g.id));
+        assert!(edge.extra.is_empty());
+        let undone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: pasted.revision,
+                redo: false,
+            })
+            .unwrap();
+        let mut expected = edited.document.clone();
+        expected.updated_at = undone.document.updated_at.clone();
+        assert_eq!(undone.document, expected);
+        let second_copy = app
+            .copy_graph_selection(CopyGraphSelectionRequest {
+                document_id: id.clone(),
+                expected_revision: undone.revision,
+                node_ids: vec!["p".into()],
+            })
+            .unwrap();
+        assert_ne!(second_copy.marker, copy.marker);
+        assert_eq!(
+            app.get_document_state(GetDocumentStateRequest {
+                document_id: id.clone()
+            })
+            .unwrap()
+            .session,
+            undone.session
+        );
+        let redone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: undone.revision,
+                redo: true,
+            })
+            .unwrap();
+        assert_eq!(redone.document.nodes, pasted.document.nodes);
+        assert_eq!(redone.document.connections, pasted.document.connections);
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let reopened = app
+            .open_document(OpenDocumentRequest { document_id: id })
+            .unwrap();
+        assert_eq!(reopened.document.nodes, pasted.document.nodes);
+        assert_eq!(reopened.session.undo_depth, 0);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn clipboard_rejects_stale_or_invalid_selection_and_paste_without_consuming_history() {
+        let layout = test_layout("graph-clipboard-rejections");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: None,
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let added = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: created.revision,
+                operation: GraphOperation::AddNode {
+                    node: note_node("n", 0.0, 0.0),
+                },
+            })
+            .unwrap();
+        for ids in [vec![], vec!["missing".into()], vec!["n".into(), "n".into()]] {
+            assert!(
+                app.copy_graph_selection(CopyGraphSelectionRequest {
+                    document_id: id.clone(),
+                    expected_revision: added.revision,
+                    node_ids: ids
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            app.copy_graph_selection(CopyGraphSelectionRequest {
+                document_id: id.clone(),
+                expected_revision: created.revision,
+                node_ids: vec!["n".into()]
+            })
+            .is_err()
+        );
+        let copy = app
+            .copy_graph_selection(CopyGraphSelectionRequest {
+                document_id: id.clone(),
+                expected_revision: added.revision,
+                node_ids: vec!["n".into()],
+            })
+            .unwrap();
+        let mut dangling = copy.clone();
+        dangling.connections.push(CanvasConnection {
+            id: "dangling".into(),
+            from: "n".into(),
+            to: "missing".into(),
+            extra: Default::default(),
+        });
+        let mut duplicate = copy.clone();
+        duplicate.nodes.push(duplicate.nodes[0].clone());
+        let mut missing_media = copy.clone();
+        missing_media.nodes[0].image_file_name = Some("missing.png".into());
+        let mut excessive = copy.clone();
+        excessive.nodes = (0..500)
+            .map(|i| {
+                let mut n = copy.nodes[0].clone();
+                n.id = format!("n{i}");
+                n
+            })
+            .collect();
+        for (selection, x) in [
+            (copy, f64::NAN),
+            (dangling, 0.0),
+            (duplicate, 0.0),
+            (missing_media, 0.0),
+            (excessive, 0.0),
+        ] {
+            assert!(
+                app.apply_graph_operation(ApplyGraphOperationRequest {
+                    document_id: id.clone(),
+                    expected_revision: added.revision,
+                    operation: GraphOperation::PasteNodes {
+                        selection,
+                        x,
+                        y: 0.0
+                    }
+                })
+                .is_err()
+            );
+            let state = app
+                .get_document_snapshot(GetDocumentSnapshotRequest {
+                    document_id: id.clone(),
+                })
+                .unwrap();
+            assert_eq!(state.document, added.document);
+            assert_eq!(state.session, added.session);
+        }
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn graph_history_restores_nodes_edges_and_tokens_without_rewinding_viewport_or_revision() {
+        let layout = test_layout("graph-history-roundtrip");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("history".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let apply = |operation| {
+            app.apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: app
+                    .get_document_state(GetDocumentStateRequest {
+                        document_id: id.clone(),
+                    })
+                    .unwrap()
+                    .session
+                    .revision,
+                operation,
+            })
+            .unwrap()
+        };
+        for (node_id, kind) in [("p", "prompt"), ("g", "generator")] {
+            apply(GraphOperation::AddNode { node: serde_json::from_value(serde_json::json!({"id":node_id,"type":kind,"title":node_id,"x":0,"y":0,"future":{"keep":true}})).unwrap() });
+        }
+        let connected = apply(GraphOperation::Connect {
+            from: "p".into(),
+            to: "g".into(),
+        });
+        let edge = connected.document.connections[0].clone();
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: connected.revision,
+        })
+        .unwrap();
+        let token = app.node_lifecycle_token(&id, "p");
+        let deleted = apply(GraphOperation::DeleteNodes {
+            node_ids: vec!["p".into()],
+        });
+        let undo = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: deleted.revision,
+                redo: false,
+            })
+            .unwrap();
+        assert_eq!(undo.document.connections, vec![edge.clone()]);
+        assert_eq!(undo.document.nodes[0].extra["future"]["keep"], true);
+        assert_ne!(
+            app.node_lifecycle_token(&id, "p"),
+            token,
+            "restored nodes are a new incarnation for late task results"
+        );
+        assert_eq!(undo.revision.value(), deleted.revision.value() + 1);
+        assert!(undo.session.needs_save);
+        assert_eq!(
+            undo.session.last_confirmed_revision,
+            Some(connected.revision)
+        );
+        let viewport = apply(GraphOperation::SetViewport {
+            viewport: CanvasViewport {
+                x: 123.0,
+                y: -87.0,
+                zoom: 0.6,
+                extra: BTreeMap::new(),
+            },
+        });
+        assert_eq!(
+            (viewport.session.undo_depth, viewport.session.redo_depth),
+            (undo.session.undo_depth, 1)
+        );
+        let disconnected = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: viewport.revision,
+                redo: false,
+            })
+            .unwrap();
+        assert!(disconnected.document.connections.is_empty());
+        let redone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: disconnected.revision,
+                redo: true,
+            })
+            .unwrap();
+        assert_eq!(redone.document.connections, vec![edge]);
+        assert_eq!(redone.document.viewport, viewport.document.viewport);
+        assert_eq!(redone.document.id, id);
+        assert_eq!(redone.document.name, "history");
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: redone.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let reopened = app
+            .open_document(OpenDocumentRequest { document_id: id })
+            .unwrap();
+        assert_eq!(reopened.document.nodes, redone.document.nodes);
+        assert_eq!(reopened.document.connections, redone.document.connections);
+        assert_eq!(
+            (reopened.session.undo_depth, reopened.session.redo_depth),
+            (0, 0)
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn graph_history_noops_conflicts_and_new_edit_branch_do_not_consume_the_wrong_step() {
+        let layout = test_layout("graph-history-branch");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: None,
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let node: CanvasNode = serde_json::from_value(
+            serde_json::json!({"id":"n","type":"note","title":"note","x":0,"y":0}),
+        )
+        .unwrap();
+        let added = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: created.revision,
+                operation: GraphOperation::AddNode { node },
+            })
+            .unwrap();
+        assert_eq!(
+            app.move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: created.revision,
+                redo: false
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::StorageConflict
+        );
+        let undone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: added.revision,
+                redo: false,
+            })
+            .unwrap();
+        let empty = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: undone.revision,
+                redo: false,
+            })
+            .unwrap();
+        assert_eq!(empty.revision, undone.revision);
+        assert_eq!(empty.session.redo_depth, 1);
+        let noop = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: empty.revision,
+                operation: GraphOperation::DeleteNodes {
+                    node_ids: vec!["absent".into()],
+                },
+            })
+            .unwrap();
+        assert_eq!(noop.session.redo_depth, 1);
+        let node: CanvasNode = serde_json::from_value(
+            serde_json::json!({"id":"branch","type":"prompt","title":"new branch","x":5,"y":7}),
+        )
+        .unwrap();
+        let branch = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: noop.revision,
+                operation: GraphOperation::AddNode { node },
+            })
+            .unwrap();
+        assert_eq!(branch.session.redo_depth, 0);
+        let no_redo = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id,
+                expected_revision: branch.revision,
+                redo: true,
+            })
+            .unwrap();
+        assert_eq!(no_redo.document.nodes[0].id, "branch");
+        assert_eq!(no_redo.revision, branch.revision);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn graph_history_keeps_unknown_save_responsibility_until_an_actual_save() {
+        let layout = test_layout("graph-history-save-warning");
+        let app = app_with_layout(
+            layout.clone(),
+            Arc::new(FaultStorage::new(&layout, FaultMode::AfterOnce)),
+        );
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: None,
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id;
+        let node = serde_json::from_value(
+            serde_json::json!({"id":"n","type":"note","title":"note","x":0,"y":0}),
+        )
+        .unwrap();
+        let added = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: created.revision,
+                operation: GraphOperation::AddNode { node },
+            })
+            .unwrap();
+        assert!(matches!(
+            app.save_document(SaveDocumentRequest {
+                document_id: id.clone(),
+                expected_revision: added.revision
+            })
+            .unwrap(),
+            SaveOutcome::SavedWithUnknownDurability { .. }
+        ));
+        let undone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: added.revision,
+                redo: false,
+            })
+            .unwrap();
+        assert!(undone.session.save_warning && undone.session.needs_save);
+        assert_eq!(undone.session.last_replaced_revision, Some(added.revision));
+        assert!(matches!(
+            app.save_document(SaveDocumentRequest {
+                document_id: id.clone(),
+                expected_revision: undone.revision
+            })
+            .unwrap(),
+            SaveOutcome::Saved { .. }
+        ));
+        assert!(
+            !app.get_document_state(GetDocumentStateRequest { document_id: id })
+                .unwrap()
+                .session
+                .save_warning
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn graph_history_refuses_active_tasks_and_clears_snapshots_on_status_writeback() {
+        let (app, layout) = task_app(
+            "graph-history-tasks",
+            MockTaskBackend::success_after(std::time::Duration::ZERO),
+            Arc::new(MutableClock::new(0)),
+        );
+        seed_image_task_config(&app);
+        let id = image_task_document(&app);
+        let task = app.submit_image_task(image_task_request(&id)).unwrap();
+        let before = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            before.session.undo_depth, 0,
+            "registration status is a history barrier"
+        );
+        let moved = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: before.session.revision,
+                operation: GraphOperation::MoveNode {
+                    node_id: "image-task-fixture".into(),
+                    x: 51.0,
+                    y: 52.0,
+                },
+            })
+            .unwrap();
+        assert_eq!(
+            app.move_graph_history(MoveGraphHistoryRequest {
+                document_id: id.clone(),
+                expected_revision: moved.revision,
+                redo: false
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::StorageConflict
+        );
+        app.cancel_task(CancelTaskRequest {
+            task_id: task.task_id,
+        })
+        .unwrap();
+        let cancelled = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            (cancelled.session.undo_depth, cancelled.session.redo_depth),
+            (0, 0)
+        );
+        let moved = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: cancelled.session.revision,
+                operation: GraphOperation::MoveNode {
+                    node_id: "image-task-fixture".into(),
+                    x: 81.0,
+                    y: 82.0,
+                },
+            })
+            .unwrap();
+        let undone = app
+            .move_graph_history(MoveGraphHistoryRequest {
+                document_id: id,
+                expected_revision: moved.revision,
+                redo: false,
+            })
+            .unwrap();
+        assert_eq!(
+            undone.document.nodes[0].generation_status,
+            cancelled.document.nodes[0].generation_status
+        );
+        assert_eq!(
+            undone.document.nodes[0].generation_error,
+            cancelled.document.nodes[0].generation_error
+        );
+        assert_eq!(undone.document.nodes[0].x, 51.0);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn project_file_open_reuses_uuid_identity_and_preserves_autosave_across_restart() {
+        let layout = test_layout("file-open-identity");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, original) = external_project_fixture(&layout);
+        let request = || ImportDocumentRequest {
+            source_path: source.to_str().unwrap().into(),
+        };
+        let first = app.open_project_file(request()).unwrap();
+        let id = first.opened.document_id.clone();
+        assert_eq!(id, first.external_source.source_document_id);
+        assert!(!first.already_open);
+        assert!(
+            !first
+                .opened
+                .diagnostics
+                .iter()
+                .any(|item| item.code == ImportDiagnosticCode::DocumentIdReassigned)
+        );
+        let edit = app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: id.clone(),
+                expected_revision: first.opened.revision,
+                operation: GraphOperation::SetViewport {
+                    viewport: CanvasViewport {
+                        x: 123.5,
+                        y: -42.0,
+                        zoom: 0.75,
+                        extra: BTreeMap::new(),
+                    },
+                },
+            })
+            .unwrap();
+        let duplicate = app.open_project_file(request()).unwrap();
+        assert!(duplicate.already_open);
+        assert_eq!(duplicate.opened.revision, edit.revision);
+        assert!(duplicate.opened.session.needs_save);
+        assert_eq!(duplicate.opened.document.viewport.x, 123.5);
+        app.record_document_access(RecordDocumentAccessRequest {
+            document_id: id.clone(),
+            reason: DocumentAccessReason::Opened,
+            external_source: Some(first.external_source),
+        })
+        .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: edit.revision,
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: edit.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let managed = layout.root().join(format!("projects/{id}.drawcanvas"));
+        let saved = std::fs::read(&managed).unwrap();
+        drop(app);
+        let restarted = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let copy = source.with_file_name("relocated.json");
+        std::fs::write(&copy, &original).unwrap();
+        let reopened = restarted
+            .open_project_file(ImportDocumentRequest {
+                source_path: copy.to_str().unwrap().into(),
+            })
+            .unwrap();
+        assert_eq!(reopened.opened.document_id, id);
+        assert!(!reopened.already_open);
+        assert_eq!(
+            reopened.opened.document.viewport.x, 123.5,
+            "saved edits beat older external contents"
+        );
+        assert_eq!(std::fs::read(&managed).unwrap(), saved);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read(&copy).unwrap(), original);
+        assert_eq!(
+            restarted
+                .list_documents(ListDocumentsRequest { limit: 100 })
+                .unwrap()
+                .readable_count,
+            1
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn project_file_open_resolves_legacy_non_uuid_sources_and_restores_the_same_native_id() {
+        let layout = test_layout("file-open-legacy-id");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, _) = external_project_fixture(&layout);
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+        value["id"] = Value::String("legacy-canvas/../画布".into());
+        let original = serde_json::to_vec(&value).unwrap();
+        std::fs::write(&source, &original).unwrap();
+        // Simulate an already-adopted import from the previous native version.
+        let imported = app
+            .import_document(ImportDocumentRequest {
+                source_path: source.to_str().unwrap().into(),
+            })
+            .unwrap();
+        let id = imported.document_id.clone();
+        app.record_document_access(RecordDocumentAccessRequest {
+            document_id: id.clone(),
+            reason: DocumentAccessReason::Opened,
+            external_source: Some(ExternalProjectSource {
+                path: source.to_str().unwrap().into(),
+                source_document_id: imported.source_document_id,
+            }),
+        })
+        .unwrap();
+        let exported_path = layout.root().with_extension("identity-export.drawcanvas");
+        app.export_document(ExportDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: imported.revision,
+            target_path: exported_path.to_str().unwrap().into(),
+        })
+        .unwrap();
+        let exported_bytes = std::fs::read(&exported_path).unwrap();
+        app.record_document_access(RecordDocumentAccessRequest {
+            document_id: id.clone(),
+            reason: DocumentAccessReason::Saved,
+            external_source: Some(ExternalProjectSource {
+                path: exported_path.to_str().unwrap().into(),
+                source_document_id: id.clone(),
+            }),
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: imported.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        drop(app);
+        let restarted = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let request = || ImportDocumentRequest {
+            source_path: source.to_str().unwrap().into(),
+        };
+        let reopened = restarted.open_project_file(request()).unwrap();
+        assert_eq!(reopened.opened.document_id, id);
+        restarted
+            .close_document(CloseDocumentRequest {
+                document_id: id.clone(),
+                expected_revision: reopened.opened.revision,
+                discard_changes: false,
+            })
+            .unwrap();
+        std::fs::remove_file(layout.root().join(format!("projects/{id}.drawcanvas"))).unwrap();
+        let restored = restarted.open_project_file(request()).unwrap();
+        assert_eq!(restored.opened.document_id, id);
+        assert_eq!(restored.opened.document.nodes.len(), 1);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(
+            restarted
+                .list_documents(ListDocumentsRequest { limit: 100 })
+                .unwrap()
+                .readable_count,
+            1
+        );
+        assert_eq!(std::fs::read(&exported_path).unwrap(), exported_bytes);
+        let _ = std::fs::remove_file(exported_path);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn project_file_open_refuses_ambiguous_legacy_copies_and_unreadable_identity_index() {
+        let layout = test_layout("file-open-ambiguous");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, original) = external_project_fixture(&layout);
+        let request = || ImportDocumentRequest {
+            source_path: source.to_str().unwrap().into(),
+        };
+        let mut copies = Vec::new();
+        for _ in 0..2 {
+            let imported = app.import_document(request()).unwrap();
+            app.record_document_access(RecordDocumentAccessRequest {
+                document_id: imported.document_id.clone(),
+                reason: DocumentAccessReason::Opened,
+                external_source: Some(ExternalProjectSource {
+                    path: source.to_str().unwrap().into(),
+                    source_document_id: imported.source_document_id,
+                }),
+            })
+            .unwrap();
+            app.close_document(CloseDocumentRequest {
+                document_id: imported.document_id.clone(),
+                expected_revision: imported.revision,
+                discard_changes: false,
+            })
+            .unwrap();
+            let path = layout
+                .root()
+                .join(format!("projects/{}.drawcanvas", imported.document_id));
+            copies.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+        assert_eq!(
+            app.open_project_file(request()).unwrap_err().code(),
+            ErrorCode::StorageConflict
+        );
+        let index = layout.root().join("projects/recent-access.json");
+        let future = br#"{"schemaVersion":2,"projects":[]}"#;
+        std::fs::write(&index, future).unwrap();
+        assert!(app.open_project_file(request()).is_err());
+        assert_eq!(std::fs::read(index).unwrap(), future);
+        for (path, bytes) in copies {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read(source).unwrap(), original);
+        assert!(app.sessions().is_empty());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn project_file_open_never_overwrites_an_unreadable_managed_copy() {
+        let layout = test_layout("file-open-unreadable-copy");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, original) = external_project_fixture(&layout);
+        let request = || ImportDocumentRequest {
+            source_path: source.to_str().unwrap().into(),
+        };
+        let first = app.open_project_file(request()).unwrap();
+        let id = first.opened.document_id;
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: first.opened.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let managed = layout.root().join(format!("projects/{id}.drawcanvas"));
+        std::fs::write(&managed, b"corrupted working copy").unwrap();
+        assert_eq!(
+            app.open_project_file(request()).unwrap_err().code(),
+            ErrorCode::InvalidFile
+        );
+        assert_eq!(std::fs::read(&managed).unwrap(), b"corrupted working copy");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(app.sessions().is_empty());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn exported_external_reference_restores_without_changing_its_document_identity() {
+        let layout = test_layout("external-export-restore");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("导出后恢复".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let id = created.document_id.clone();
+        app.save_document(SaveDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: created.revision,
+        })
+        .unwrap();
+        let target = layout.root().with_extension("drawcanvas");
+        app.export_document(ExportDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: created.revision,
+            target_path: target.to_str().unwrap().into(),
+        })
+        .unwrap();
+        let exported = std::fs::read(&target).unwrap();
+        app.record_document_access(RecordDocumentAccessRequest {
+            document_id: id.clone(),
+            reason: DocumentAccessReason::Saved,
+            external_source: Some(ExternalProjectSource {
+                path: target.to_str().unwrap().into(),
+                source_document_id: id.clone(),
+            }),
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: created.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        std::fs::remove_file(layout.root().join(format!("projects/{id}.drawcanvas"))).unwrap();
+        let restored = app
+            .open_recent_document(OpenRecentDocumentRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        assert_eq!(restored.opened.document_id, id);
+        assert!(
+            !restored
+                .opened
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == ImportDiagnosticCode::DocumentIdReassigned)
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), exported);
+        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn external_restore_refuses_unconfirmed_task_recovery_after_restart() {
+        for method in 0..2 {
+            let clock = Arc::new(MutableClock::new(
+                task_store::parse_timestamp_millis("2026-01-01T00:00:00.000Z").unwrap(),
+            ));
+            let (app, layout) = task_app(
+                &format!("external-restore-task-{method}"),
+                MockTaskBackend::success_after(std::time::Duration::ZERO),
+                clock,
+            );
+            seed_image_task_config(&app);
+            let id = image_task_document(&app);
+            app.submit_image_task(image_task_request(&id)).unwrap();
+            let revision = app
+                .get_document_state(GetDocumentStateRequest {
+                    document_id: id.clone(),
+                })
+                .unwrap()
+                .session
+                .revision;
+            app.save_document(SaveDocumentRequest {
+                document_id: id.clone(),
+                expected_revision: revision,
+            })
+            .unwrap();
+            let source = layout.root().with_extension("drawcanvas");
+            app.export_document(ExportDocumentRequest {
+                document_id: id.clone(),
+                expected_revision: revision,
+                target_path: source.to_str().unwrap().into(),
+            })
+            .unwrap();
+            let original = std::fs::read(&source).unwrap();
+            app.record_document_access(RecordDocumentAccessRequest {
+                document_id: id.clone(),
+                reason: DocumentAccessReason::Saved,
+                external_source: Some(ExternalProjectSource {
+                    path: source.to_str().unwrap().into(),
+                    source_document_id: id.clone(),
+                }),
+            })
+            .unwrap();
+            drop(app);
+            let managed = layout.root().join(format!("projects/{id}.drawcanvas"));
+            std::fs::remove_file(&managed).unwrap();
+            let restarted = app_with_layout(
+                layout.clone(),
+                Arc::new(FaultStorage::new(&layout, FaultMode::AfterOnce)),
+            );
+            let error = if method == 0 {
+                restarted
+                    .open_recent_document(OpenRecentDocumentRequest { document_id: id })
+                    .unwrap_err()
+            } else {
+                restarted
+                    .open_project_file(ImportDocumentRequest {
+                        source_path: source.to_str().unwrap().into(),
+                    })
+                    .unwrap_err()
+            };
+            assert_eq!(error.code(), ErrorCode::StorageConflict);
+            assert!(!managed.exists());
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            let _ = std::fs::remove_file(source);
+            let _ = std::fs::remove_dir_all(layout.root());
+        }
+    }
+
+    #[test]
+    fn external_recent_project_restores_a_missing_copy_with_the_same_native_identity() {
+        let layout = test_layout("external-recent-restore");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, original) = external_project_fixture(&layout);
+        let imported = app
+            .import_document(ImportDocumentRequest {
+                source_path: source.to_str().unwrap().into(),
+            })
+            .unwrap();
+        let native_id = imported.document_id.clone();
+        assert_ne!(native_id, imported.source_document_id);
+        let origin = ExternalProjectSource {
+            path: source.to_str().unwrap().into(),
+            source_document_id: imported.source_document_id,
+        };
+        app.record_document_access(RecordDocumentAccessRequest {
+            document_id: native_id.clone(),
+            reason: DocumentAccessReason::Opened,
+            external_source: Some(origin),
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: native_id.clone(),
+            expected_revision: imported.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        drop(app);
+        let restarted = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let before = restarted
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(before.readable_count, 1);
+        assert_eq!(before.documents[0].location, RecentProjectLocation::File);
+        assert!(before.documents[0].external_sha256.is_some());
+        let managed = layout
+            .root()
+            .join(format!("projects/{native_id}.drawcanvas"));
+        std::fs::remove_file(&managed).unwrap();
+        let fallback = restarted
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(fallback.readable_count, 1);
+        assert_eq!(fallback.documents[0].document_id, native_id);
+        let budget = restarted
+            .list_documents_bounded(ListDocumentsRequest { limit: 100 }, 32)
+            .unwrap();
+        assert!(!budget.complete);
+        assert_eq!(
+            budget.unreadable_count, 0,
+            "a budget limit does not prove a corrupt source"
+        );
+        let restored = restarted
+            .open_recent_document(OpenRecentDocumentRequest {
+                document_id: native_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(restored.opened.document_id, native_id);
+        assert_eq!(restored.opened.document.nodes.len(), 1);
+        assert!(restored.external_source.is_some());
+        assert!(!restored.opened.session.needs_save && !restored.opened.session.save_warning);
+        assert!(managed.is_file());
+        assert_eq!(std::fs::read(source).unwrap(), original);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    fn external_project_fixture(layout: &NativeLayout) -> (PathBuf, Vec<u8>) {
+        let folder = layout.root().join("external-source");
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("source.drawcanvas");
+        let mut document = document::new_document(
+            "55555555-5555-4555-8555-555555555555".into(),
+            "外部原项目".into(),
+            "2026-01-01T00:00:00.000Z".into(),
+        );
+        document.nodes.push(serde_json::from_value(serde_json::json!({"id":"external-note","type":"note","title":"保留原文件","x":0,"y":0,"prompt":"external source"})).unwrap());
+        let bytes = serde_json::to_vec(&document).unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        (source, bytes)
+    }
+
+    #[test]
+    fn deleting_external_recent_projects_keeps_originals_and_checks_reference_changes() {
+        let layout = test_layout("external-recent-delete");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, original) = external_project_fixture(&layout);
+        let imported = app
+            .import_document(ImportDocumentRequest {
+                source_path: source.to_str().unwrap().into(),
+            })
+            .unwrap();
+        let id = imported.document_id.clone();
+        let attach = |path: &Path| RecordDocumentAccessRequest {
+            document_id: id.clone(),
+            reason: DocumentAccessReason::Opened,
+            external_source: Some(ExternalProjectSource {
+                path: path.to_str().unwrap().into(),
+                source_document_id: imported.source_document_id.clone(),
+            }),
+        };
+        app.record_document_access(attach(&source)).unwrap();
+        let stale = delete_request(&app, &id, Some(imported.revision));
+        let second = source.with_file_name("second.drawcanvas");
+        std::fs::write(&second, &original).unwrap();
+        app.record_document_access(attach(&second)).unwrap();
+        assert_eq!(
+            app.delete_document(stale).unwrap_err().code(),
+            ErrorCode::StorageConflict
+        );
+        let request = delete_request(&app, &id, Some(imported.revision));
+        let removed = app.delete_document(request.clone()).unwrap();
+        assert!(removed.session_closed);
+        assert_eq!(removed.durability, Durability::Synced);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+        assert_eq!(
+            app.list_documents(ListDocumentsRequest { limit: 100 })
+                .unwrap()
+                .readable_count,
+            0
+        );
+        assert_eq!(
+            app.open_recent_document(OpenRecentDocumentRequest {
+                document_id: id.clone()
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            app.record_document_access(RecordDocumentAccessRequest {
+                document_id: id,
+                reason: DocumentAccessReason::Opened,
+                external_source: None
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            app.delete_document(DeleteDocumentRequest {
+                expected_revision: None,
+                confirm_absence: true,
+                ..request
+            })
+            .unwrap()
+            .durability,
+            Durability::Synced
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn external_recent_metadata_failure_after_unlink_is_unknown_and_retry_never_deletes_source() {
+        for (label, fault) in [
+            ("before", FaultMode::BeforeOnce),
+            ("after", FaultMode::AfterOnce),
+        ] {
+            let layout = test_layout(&format!("external-delete-index-{label}"));
+            let slot = Arc::new(std::sync::OnceLock::<std::sync::Weak<FaultStorage>>::new());
+            let hook_slot = slot.clone();
+            let mut injected = false;
+            let storage = Arc::new(FaultStorage {
+                inner: FileStorage::open_with_hooks(
+                    &layout,
+                    crate::managed::TestHooks {
+                        before_remove: Some(Box::new(move |_| {
+                            if !injected {
+                                injected = true;
+                                hook_slot.get().unwrap().upgrade().unwrap().set(fault);
+                            }
+                        })),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+                mode: Mutex::new(FaultMode::None),
+            });
+            assert!(slot.set(Arc::downgrade(&storage)).is_ok());
+            let app = app_with_layout(layout.clone(), storage);
+            let (source, original) = external_project_fixture(&layout);
+            let imported = app
+                .import_document(ImportDocumentRequest {
+                    source_path: source.to_str().unwrap().into(),
+                })
+                .unwrap();
+            let id = imported.document_id.clone();
+            app.record_document_access(RecordDocumentAccessRequest {
+                document_id: id.clone(),
+                reason: DocumentAccessReason::Opened,
+                external_source: Some(ExternalProjectSource {
+                    path: source.to_str().unwrap().into(),
+                    source_document_id: imported.source_document_id,
+                }),
+            })
+            .unwrap();
+            let request = delete_request(&app, &id, Some(imported.revision));
+            let result = app.delete_document(request.clone()).unwrap();
+            assert_eq!(result.durability, Durability::Unknown);
+            assert!(result.session_closed);
+            assert!(
+                !layout
+                    .root()
+                    .join(format!("projects/{id}.drawcanvas"))
+                    .exists()
+            );
+            assert!(
+                app.get_document_state(GetDocumentStateRequest { document_id: id })
+                    .is_err()
+            );
+            assert_eq!(
+                app.list_documents(ListDocumentsRequest { limit: 100 })
+                    .unwrap()
+                    .readable_count,
+                usize::from(fault == FaultMode::BeforeOnce)
+            );
+            assert_eq!(
+                app.delete_document(DeleteDocumentRequest {
+                    expected_revision: None,
+                    confirm_absence: true,
+                    ..request
+                })
+                .unwrap()
+                .durability,
+                Durability::Synced
+            );
+            assert!(
+                app.list_documents(ListDocumentsRequest { limit: 100 })
+                    .unwrap()
+                    .documents
+                    .is_empty()
+            );
+            assert_eq!(std::fs::read(source).unwrap(), original);
+            let _ = std::fs::remove_dir_all(layout.root());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_recent_sources_reject_links_and_changed_ids_without_replacing_a_copy() {
+        use std::os::unix::fs::symlink;
+        let layout = test_layout("external-source-guards");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let (source, original) = external_project_fixture(&layout);
+        let imported = app
+            .import_document(ImportDocumentRequest {
+                source_path: source.to_str().unwrap().into(),
+            })
+            .unwrap();
+        let id = imported.document_id.clone();
+        let origin = ExternalProjectSource {
+            path: source.to_str().unwrap().into(),
+            source_document_id: imported.source_document_id,
+        };
+        app.record_document_access(RecordDocumentAccessRequest {
+            document_id: id.clone(),
+            reason: DocumentAccessReason::Opened,
+            external_source: Some(origin.clone()),
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: imported.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let outside = source.with_file_name("outside.drawcanvas");
+        std::fs::rename(&source, &outside).unwrap();
+        symlink(&outside, &source).unwrap();
+        assert!(
+            app.record_document_access(RecordDocumentAccessRequest {
+                document_id: id.clone(),
+                reason: DocumentAccessReason::Opened,
+                external_source: Some(origin)
+            })
+            .is_err()
+        );
+        let fallback = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(
+            fallback.documents[0].location,
+            RecentProjectLocation::Autosave
+        );
+        let opened = app
+            .open_recent_document(OpenRecentDocumentRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        assert!(
+            opened.external_source.is_none(),
+            "read the intact autosave without following the source link"
+        );
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: opened.opened.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        std::fs::remove_file(&source).unwrap();
+        let mut changed: Value = serde_json::from_slice(&original).unwrap();
+        changed["id"] = Value::String("66666666-6666-4666-8666-666666666666".into());
+        let changed = serde_json::to_vec(&changed).unwrap();
+        std::fs::write(&source, &changed).unwrap();
+        let managed = layout.root().join(format!("projects/{id}.drawcanvas"));
+        let saved = std::fs::read(&managed).unwrap();
+        // A valid managed copy always wins, including after the original changes.
+        let opened = app
+            .open_recent_document(OpenRecentDocumentRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(&managed).unwrap(), saved);
+        app.close_document(CloseDocumentRequest {
+            document_id: id.clone(),
+            expected_revision: opened.opened.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        std::fs::remove_file(&managed).unwrap();
+        assert_eq!(
+            app.open_recent_document(OpenRecentDocumentRequest { document_id: id })
+                .unwrap_err()
+                .code(),
+            ErrorCode::StorageConflict
+        );
+        assert!(!managed.exists());
+        assert_eq!(std::fs::read(source).unwrap(), changed);
+        assert_eq!(std::fs::read(outside).unwrap(), original);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn recent_access_survives_restart_without_editing_or_confirming_the_document() {
+        let layout = test_layout("access-restart");
+        let clock = Arc::new(MutableClock::new(
+            task_store::parse_timestamp_millis("2026-01-01T00:00:00.000Z").unwrap(),
+        ));
+        let app = CoreApp::with_io(
+            CoreAppConfig {
+                run_mode: RunMode::Mock,
+                layout: layout.clone(),
+            },
+            clock.clone(),
+            Arc::new(open_storage(&layout)),
+        )
+        .unwrap();
+        let first = app
+            .create_document(CreateDocumentRequest {
+                name: Some("先创建后访问".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: first.document_id.clone(),
+            expected_revision: first.revision,
+        })
+        .unwrap();
+        clock.advance(86_400_000);
+        let second = app
+            .create_document(CreateDocumentRequest {
+                name: Some("后创建".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: second.document_id.clone(),
+            expected_revision: second.revision,
+        })
+        .unwrap();
+        let file = layout
+            .root()
+            .join(format!("projects/{}.drawcanvas", first.document_id));
+        let original = std::fs::read(&file).unwrap();
+        let before = app
+            .get_document_state(GetDocumentStateRequest {
+                document_id: first.document_id.clone(),
+            })
+            .unwrap();
+        clock.advance(86_400_000);
+        for reason in [DocumentAccessReason::Opened, DocumentAccessReason::Saved] {
+            assert_eq!(
+                app.record_document_access(RecordDocumentAccessRequest {
+                    external_source: None,
+                    document_id: first.document_id.clone(),
+                    reason
+                })
+                .unwrap()
+                .durability,
+                Durability::Synced
+            );
+        }
+        clock.advance(-604_800_000);
+        app.record_document_access(RecordDocumentAccessRequest {
+            external_source: None,
+            document_id: first.document_id.clone(),
+            reason: DocumentAccessReason::Opened,
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(
+            serde_json::to_value(
+                app.get_document_state(GetDocumentStateRequest {
+                    document_id: first.document_id.clone()
+                })
+                .unwrap()
+            )
+            .unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        drop(app);
+        let restarted = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let listing = restarted
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(listing.documents[0].document_id, first.document_id);
+        assert_eq!(listing.documents[0].updated_at, "2026-01-03T00:00:00.000Z");
+        assert!(listing.access_warning.is_none());
+        assert!(restarted.sessions().is_empty());
+        assert_eq!(std::fs::read(file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn recent_access_failures_and_unknown_retries_do_not_confirm_autosave() {
+        let layout = test_layout("access-failures");
+        let storage = Arc::new(FaultStorage::new(&layout, FaultMode::None));
+        let app = app_with_layout(layout.clone(), storage.clone());
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: None,
+                document_id: None,
+            })
+            .unwrap();
+        let request = RecordDocumentAccessRequest {
+            external_source: None,
+            document_id: created.document_id.clone(),
+            reason: DocumentAccessReason::Opened,
+        };
+        let index = layout.root().join("projects/recent-access.json");
+        storage.set(FaultMode::BeforeOnce);
+        assert!(app.record_document_access(request.clone()).is_err());
+        assert!(!index.exists());
+        storage.set(FaultMode::AfterOnce);
+        assert_eq!(
+            app.record_document_access(request.clone())
+                .unwrap()
+                .durability,
+            Durability::Unknown
+        );
+        let published = std::fs::read(&index).unwrap();
+        storage.set(FaultMode::BeforeOnce);
+        assert!(app.record_document_access(request.clone()).is_err());
+        assert_eq!(std::fs::read(&index).unwrap(), published);
+        assert_eq!(
+            app.record_document_access(request.clone())
+                .unwrap()
+                .durability,
+            Durability::Synced
+        );
+        let state = app
+            .get_document_state(GetDocumentStateRequest {
+                document_id: created.document_id.clone(),
+            })
+            .unwrap()
+            .session;
+        assert!(state.needs_save);
+        assert!(state.last_confirmed_revision.is_none());
+        assert_eq!(state.revision, created.revision);
+        app.save_document(SaveDocumentRequest {
+            document_id: created.document_id,
+            expected_revision: created.revision,
+        })
+        .unwrap();
+        let corrupt = b"{\"schemaVersion\":999,\"projects\":[]}";
+        std::fs::write(&index, corrupt).unwrap();
+        assert!(app.record_document_access(request).is_err());
+        let listing = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(listing.readable_count, 1);
+        assert!(listing.access_warning.is_some());
+        assert!(
+            !listing.complete,
+            "unreadable metadata may contain external-only projects"
+        );
+        assert_eq!(std::fs::read(index).unwrap(), corrupt);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn concurrent_accesses_keep_both_rows_and_deleted_projects_stay_absent() {
+        let layout = test_layout("access-concurrent");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let mut ids = Vec::new();
+        for name in ["A", "B"] {
+            let created = app
+                .create_document(CreateDocumentRequest {
+                    name: Some(name.into()),
+                    document_id: None,
+                })
+                .unwrap();
+            app.save_document(SaveDocumentRequest {
+                document_id: created.document_id.clone(),
+                expected_revision: created.revision,
+            })
+            .unwrap();
+            ids.push(created.document_id);
+        }
+        let threads: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let app = app.clone();
+                let id = id.clone();
+                std::thread::spawn(move || {
+                    app.record_document_access(RecordDocumentAccessRequest {
+                        external_source: None,
+                        document_id: id,
+                        reason: DocumentAccessReason::Opened,
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap().durability, Durability::Synced);
+        }
+        let path = layout.root().join("projects/recent-access.json");
+        let index: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(index["projects"].as_array().unwrap().len(), 2);
+        app.delete_document(delete_request(
+            &app,
+            &ids[0],
+            Some(DocumentRevision::new(0).unwrap()),
+        ))
+        .unwrap();
+        assert_eq!(
+            app.record_document_access(RecordDocumentAccessRequest {
+                external_source: None,
+                document_id: ids[0].clone(),
+                reason: DocumentAccessReason::Opened
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::NotFound
+        );
+        let listing = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(listing.readable_count, 1);
+        assert_eq!(listing.documents[0].document_id, ids[1]);
+        assert!(
+            !layout
+                .root()
+                .join(format!("projects/{}.drawcanvas", ids[0]))
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recent_access_rejects_links_and_orders_dates_by_instant() {
+        use std::os::unix::fs::symlink;
+        let layout = test_layout("access-links");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        for (number, date) in [
+            (1, "2026-01-02T00:00:00+09:00"),
+            (2, "2026-01-01T20:00:00Z"),
+        ] {
+            let id = format!("00000000-0000-4000-8000-{number:012}");
+            let document = document::new_document(id.clone(), "时区".into(), date.into());
+            std::fs::write(
+                layout.root().join(format!("projects/{id}.drawcanvas")),
+                serde_json::to_vec(&document).unwrap(),
+            )
+            .unwrap();
+        }
+        let outside = layout.root().join("outside.json");
+        std::fs::write(&outside, b"do not touch").unwrap();
+        symlink(&outside, layout.root().join("projects/recent-access.json")).unwrap();
+        assert!(
+            app.record_document_access(RecordDocumentAccessRequest {
+                external_source: None,
+                document_id: "00000000-0000-4000-8000-000000000001".into(),
+                reason: DocumentAccessReason::Opened
+            })
+            .is_err()
+        );
+        let listing = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert!(listing.access_warning.is_some());
+        assert!(listing.documents[0].document_id.ends_with("000000000002"));
+        assert_eq!(std::fs::read(outside).unwrap(), b"do not touch");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn recent_documents_are_read_only_sorted_and_do_not_open_sessions() {
+        let layout = test_layout("recent-projects");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let mut originals = Vec::new();
+        for (index, name, date) in [
+            (1, "旧项目", "2026-01-01T00:00:00.000Z"),
+            (2, "中文画布", "2026-12-04T00:00:00.000Z"),
+            (3, "同一时间", "2026-12-04T00:00:00.000Z"),
+        ] {
+            let id = format!("00000000-0000-4000-8000-{index:012}");
+            let mut document = document::new_document(id.clone(), name.into(), date.into());
+            if index == 2 {
+                document.nodes.push(
+                    serde_json::from_value(serde_json::json!({
+                        "type":"note","id":"note","title":"便签","x":0,"y":0,"color":"#ffdb5c"
+                    }))
+                    .unwrap(),
+                );
+            }
+            let bytes = serde_json::to_vec(&document).unwrap();
+            let path = layout
+                .root()
+                .join("projects")
+                .join(format!("{id}.drawcanvas"));
+            std::fs::write(&path, &bytes).unwrap();
+            originals.push((path, bytes));
+        }
+        let corrupt = layout
+            .root()
+            .join("projects/00000000-0000-4000-8000-000000000004.drawcanvas");
+        std::fs::write(&corrupt, b"broken").unwrap();
+        // An unsaved candidate is not a persisted recent project.
+        let unsaved = app
+            .create_document(CreateDocumentRequest {
+                name: Some("未保存候选".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let listed = app
+            .list_documents(ListDocumentsRequest { limit: 1 })
+            .unwrap();
+        assert!(listed.complete);
+        assert_eq!(listed.readable_count, 3);
+        assert_eq!(listed.unreadable_count, 1);
+        assert_eq!(listed.documents.len(), 1);
+        let project = &listed.documents[0];
+        assert_eq!(project.name, "中文画布");
+        assert_eq!(project.node_count, 1);
+        assert_eq!(project.colors, vec!["#ffdb5c"]);
+        assert!(project.updated_at_millis.is_some());
+        assert_eq!(app.sessions().len(), 1);
+        assert!(app.sessions().contains_key(&unsaved.document_id));
+        for (path, bytes) in originals {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read(corrupt).unwrap(), b"broken");
+        for limit in [0, 101] {
+            assert!(app.list_documents(ListDocumentsRequest { limit }).is_err());
+        }
+        let bounded = app
+            .list_documents_bounded(ListDocumentsRequest { limit: 3 }, 32)
+            .unwrap();
+        assert!(!bounded.complete);
+        assert_eq!(
+            bounded.unreadable_count, 0,
+            "a byte limit does not prove corruption"
+        );
+        assert!(bounded.documents.is_empty());
+        let directory = app
+            .inner
+            .storage
+            .list_files(ManagedDirectory::Projects, 2)
+            .unwrap();
+        assert!(!directory.complete);
+        assert!(directory.names.len() <= 2);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recent_documents_do_not_follow_file_or_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+        let layout = test_layout("recent-symlinks");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let outside = layout.root().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let outside_file = outside.join("00000000-0000-4000-8000-000000000001.drawcanvas");
+        let bytes = serde_json::to_vec(&document::new_document(
+            "00000000-0000-4000-8000-000000000001".into(),
+            "不应被读取".into(),
+            "2026-12-04T00:00:00.000Z".into(),
+        ))
+        .unwrap();
+        std::fs::write(&outside_file, &bytes).unwrap();
+        symlink(
+            &outside_file,
+            layout
+                .root()
+                .join("projects")
+                .join(outside_file.file_name().unwrap()),
+        )
+        .unwrap();
+        let listed = app
+            .list_documents(ListDocumentsRequest { limit: 3 })
+            .unwrap();
+        assert!(listed.documents.is_empty());
+        assert_eq!(listed.unreadable_count, 1);
+        std::fs::rename(
+            layout.root().join("projects"),
+            layout.root().join("projects-original"),
+        )
+        .unwrap();
+        symlink(&outside, layout.root().join("projects")).unwrap();
+        assert_eq!(
+            app.list_documents(ListDocumentsRequest { limit: 3 })
+                .unwrap_err()
+                .code(),
+            ErrorCode::IoError
+        );
+        assert_eq!(std::fs::read(&outside_file).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn export_is_a_revision_checked_copy_and_never_confirms_autosave() {
+        let layout = test_layout("export-copy");
+        let storage = Arc::new(FaultStorage::new(&layout, FaultMode::None));
+        let app = app_with_layout(layout.clone(), storage.clone());
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("导出测试".into()),
+                document_id: None,
+            })
+            .unwrap();
+        // Simulate a published but unconfirmed autosave before exporting.
+        storage.set(FaultMode::AfterOnce);
+        app.save_document(SaveDocumentRequest {
+            document_id: created.document_id.clone(),
+            expected_revision: created.revision,
+        })
+        .unwrap();
+        let before = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: created.document_id.clone(),
+            })
+            .unwrap();
+        assert!(before.session.save_warning);
+        let target = layout.root().with_extension("drawcanvas");
+        std::fs::write(&target, b"previous export").unwrap();
+        let request = ExportDocumentRequest {
+            document_id: created.document_id.clone(),
+            expected_revision: created.revision,
+            target_path: target.to_str().unwrap().into(),
+        };
+        let mut stale = request.clone();
+        stale.expected_revision = DocumentRevision::new(1).unwrap();
+        assert_eq!(
+            app.export_document(stale).unwrap_err().code(),
+            ErrorCode::StorageConflict
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous export");
+        storage.set(FaultMode::BeforeOnce);
+        assert_eq!(
+            app.export_document(request.clone()).unwrap_err().code(),
+            ErrorCode::IoError
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous export");
+        storage.set(FaultMode::AfterOnce);
+        assert_eq!(
+            app.export_document(request.clone()).unwrap().durability,
+            Durability::Unknown
+        );
+        let exported = std::fs::read(&target).unwrap();
+        let parsed =
+            document::parse_document(&exported, None, app.catalog(), "2026-12-04T00:00:00.000Z")
+                .unwrap();
+        assert_eq!(parsed.document, before.document);
+        assert_eq!(
+            app.export_document(request.clone()).unwrap().durability,
+            Durability::Synced
+        );
+        let after = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: created.document_id,
+            })
+            .unwrap();
+        assert_eq!(after.document, before.document);
+        assert_eq!(
+            serde_json::to_value(after.session).unwrap(),
+            serde_json::to_value(before.session).unwrap()
+        );
+        // A self-contained JSON export can be imported into an independent root.
+        let other_layout = test_layout("export-import");
+        let other = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: other_layout.clone(),
+        })
+        .unwrap();
+        let imported = other
+            .import_document(ImportDocumentRequest {
+                source_path: request.target_path,
+            })
+            .unwrap();
+        assert_eq!(imported.document.name, "导出测试");
+        assert_ne!(imported.document_id, before.document.id);
+        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_dir_all(other_layout.root());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_rejects_managed_data_links_and_unsafe_targets_without_replacing_them() {
+        use std::os::unix::fs::symlink;
+        let layout = test_layout("export-boundary");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let created = app
+            .create_document(CreateDocumentRequest {
+                name: Some("边界".into()),
+                document_id: None,
+            })
+            .unwrap();
+        let outside = layout.root().with_extension("exports");
+        std::fs::create_dir(&outside).unwrap();
+        let original = outside.join("original.drawcanvas");
+        std::fs::write(&original, b"keep original").unwrap();
+        let linked_file = outside.join("linked.drawcanvas");
+        symlink(&original, &linked_file).unwrap();
+        let linked_parent = outside.join("linked-parent");
+        symlink(&outside, &linked_parent).unwrap();
+        let directory_target = outside.join("directory.drawcanvas");
+        std::fs::create_dir(&directory_target).unwrap();
+        let managed = layout.root().join("projects/existing.drawcanvas");
+        std::fs::write(&managed, b"keep managed").unwrap();
+        for path in [
+            linked_file.clone(),
+            linked_parent.join("new.drawcanvas"),
+            directory_target,
+            managed.clone(),
+            outside.join("../escape.drawcanvas"),
+            PathBuf::from("relative.drawcanvas"),
+            outside.join("wrong.json"),
+        ] {
+            assert!(
+                app.export_document(ExportDocumentRequest {
+                    document_id: created.document_id.clone(),
+                    expected_revision: created.revision,
+                    target_path: path.to_str().unwrap().into()
+                })
+                .is_err(),
+                "{path:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&original).unwrap(), b"keep original");
+        assert_eq!(std::fs::read(&managed).unwrap(), b"keep managed");
+        assert!(std::fs::symlink_metadata(linked_file).unwrap().is_symlink());
+        assert!(!outside.join("new.drawcanvas").exists());
+        assert!(!std::fs::read_dir(&outside).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".tmp-")
+        }));
+        let _ = std::fs::remove_dir_all(outside);
+        let _ = std::fs::remove_dir_all(layout.root());
     }
 
     #[test]
@@ -7464,6 +11125,56 @@ mod tests {
     }
 
     #[test]
+    fn import_media_accepts_jpeg_source_alias_without_expanding_managed_names() {
+        let layout = test_layout("jpeg-source-alias");
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let source = layout.root().join("reference.JPEG");
+        let bytes = b"\xff\xd8\xffjpeg-source";
+        std::fs::write(&source, bytes).unwrap();
+        let imported = app
+            .import_media(ImportMediaRequest {
+                source_path: source.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        assert_eq!(imported.kind, MediaKind::Image);
+        assert!(imported.file_name.ends_with(".jpg"));
+        assert!(media::validate_media_file_name(&imported.file_name).is_ok());
+        assert_eq!(
+            std::fs::read(
+                layout
+                    .root()
+                    .join("library/images")
+                    .join(&imported.file_name)
+            )
+            .unwrap(),
+            bytes
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        let managed_alias = imported.file_name.replace(".jpg", ".jpeg");
+        assert!(media::validate_media_file_name(&managed_alias).is_err());
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\nwrong-magic").unwrap();
+        assert_eq!(
+            app.import_media(ImportMediaRequest {
+                source_path: source.to_string_lossy().into_owned()
+            })
+            .unwrap_err()
+            .code(),
+            ErrorCode::InvalidFile
+        );
+        assert_eq!(
+            std::fs::read_dir(layout.root().join("library/images"))
+                .unwrap()
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
     fn import_media_retries_when_publish_target_appears() {
         let layout = test_layout("u4-collision");
         let source_dir = layout.root().join("source");
@@ -7818,6 +11529,7 @@ mod tests {
         let root_name = root.file_name().unwrap().to_string_lossy().to_string();
         let creating = Arc::new(Mutex::new(false));
         let hooks = crate::managed::TestHooks {
+            before_remove: None,
             before_mkdir: Some(Box::new({
                 let root = root.clone();
                 let creating = Arc::clone(&creating);
@@ -7843,6 +11555,7 @@ mod tests {
         std::fs::create_dir_all(layout.root()).unwrap();
         let root = layout.root().to_path_buf();
         let hooks = crate::managed::TestHooks {
+            before_remove: None,
             before_mkdir: Some(Box::new(move |name: &str| {
                 if name == "projects" {
                     std::fs::create_dir(root.join("projects"))?;
@@ -7870,6 +11583,7 @@ mod tests {
         let root = layout.root().to_path_buf();
         let outside_link = outside.clone();
         let hooks = crate::managed::TestHooks {
+            before_remove: None,
             before_mkdir: Some(Box::new(move |name: &str| {
                 if name == "projects" {
                     let _ = symlink(&outside_link, root.join("projects"));
@@ -7910,6 +11624,7 @@ mod tests {
         let moved_for_hook = moved.clone();
         let outside_link = outside.clone();
         let hooks = crate::managed::TestHooks {
+            before_remove: None,
             before_mkdir: None,
             before_publish: Some(Box::new(move |file: &ManagedFile| {
                 if file.directory() != ManagedDirectory::Projects {
@@ -7974,6 +11689,7 @@ mod tests {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = Arc::clone(&count);
         let hooks = crate::managed::TestHooks {
+            before_remove: None,
             before_mkdir: None,
             before_publish: Some(Box::new(move |file: &ManagedFile| {
                 if file.directory() != ManagedDirectory::Projects {

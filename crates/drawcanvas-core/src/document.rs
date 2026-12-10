@@ -69,6 +69,7 @@ const NODE_KEYS: &[&str] = &[
     "storyboardShotCount",
     "storyboardShots",
     "videoFileName",
+    "videoAnalysisPrompt",
     "videoPromptId",
     "videoDuration",
     "videoResolution",
@@ -321,11 +322,18 @@ fn validate_node(
         }
     }
     check_optional_len("node.videoFileName", node.video_file_name.as_deref(), 260)?;
+    if node
+        .video_analysis_prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt.encode_utf16().count() > 20_000)
+    {
+        return Err(invalid_file("node.videoAnalysisPrompt 长度无效"));
+    }
     check_optional_len("node.videoPromptId", node.video_prompt_id.as_deref(), 400)?;
     if let Some(duration) = node.video_duration
-        && !(4..=15).contains(&duration)
+        && !(4..=30).contains(&duration)
     {
-        return Err(invalid_file("videoDuration 必须是 4–15"));
+        return Err(invalid_file("videoDuration 必须是 4–30"));
     }
     check_optional_len("node.audioFileName", node.audio_file_name.as_deref(), 260)?;
     check_optional_len("node.audioVoiceId", node.audio_voice_id.as_deref(), 200)?;
@@ -716,7 +724,13 @@ fn recover_document(
     Ok((changed, diagnostics))
 }
 
-fn empty_node(node_type: CanvasNodeType, id: String, title: String, x: f64, y: f64) -> CanvasNode {
+pub(crate) fn empty_node(
+    node_type: CanvasNodeType,
+    id: String,
+    title: String,
+    x: f64,
+    y: f64,
+) -> CanvasNode {
     CanvasNode {
         node_type,
         id,
@@ -750,6 +764,7 @@ fn empty_node(node_type: CanvasNodeType, id: String, title: String, x: f64, y: f
         storyboard_shot_count: None,
         storyboard_shots: None,
         video_file_name: None,
+        video_analysis_prompt: None,
         video_prompt_id: None,
         video_duration: None,
         video_resolution: None,
@@ -884,6 +899,77 @@ mod tests {
         );
         let document = br#"{"version":1,"id":"a","name":"x","nodes":[],"connections":[],"viewport":{"x":0,"y":0,"zoom":1},"updatedAt":"t"}"#;
         assert!(parse_document(document, Some("b"), None, "t").is_err());
+    }
+
+    #[test]
+    fn main_v0010_canvas_round_trips_all_thirteen_types_and_video_fields() {
+        let bytes = include_bytes!("../tests/fixtures/main-v0.0.10-canvas.json");
+        let original: Value = serde_json::from_slice(bytes).unwrap();
+        let parsed = parse_document(bytes, None, Some(&catalog()), "now").unwrap();
+        assert!(!parsed.migrated);
+        assert_eq!(parsed.document.nodes.len(), 13);
+        let reference = parsed
+            .document
+            .nodes
+            .iter()
+            .find(|node| node.node_type == CanvasNodeType::VideoReference)
+            .unwrap();
+        assert_eq!(
+            reference.video_file_name.as_deref(),
+            Some("main-reference.webm")
+        );
+        assert_eq!(
+            reference.video_analysis_prompt.as_deref(),
+            Some("低角度推进，城市夜景，最后切至人物特写。")
+        );
+        let serialized = serialize_document(&parsed.document, Some(&catalog())).unwrap();
+        let reopened = parse_document(&serialized, None, Some(&catalog()), "later").unwrap();
+        // JSON numbers have the same meaning whether serialized as 0 or 0.0.
+        assert_eq!(
+            serde_json_canonicalizer::to_vec(&reopened.document).unwrap(),
+            serde_json_canonicalizer::to_vec(&original).unwrap()
+        );
+    }
+
+    #[test]
+    fn main_video_fields_keep_the_main_versions_bounds() {
+        let fixture: Value =
+            serde_json::from_slice(include_bytes!("../tests/fixtures/main-v0.0.10-canvas.json"))
+                .unwrap();
+        for resolution in ["480P", "720P", "768P", "1080P", "2K", "4K"] {
+            for duration in [4, 15, 16, 30] {
+                let mut value = fixture.clone();
+                value["nodes"][10]["videoResolution"] = Value::from(resolution);
+                value["nodes"][10]["videoDuration"] = Value::from(duration);
+                assert!(
+                    parse_document(&serde_json::to_vec(&value).unwrap(), None, None, "now").is_ok(),
+                    "{resolution}/{duration}"
+                );
+            }
+        }
+        for (field, invalid) in [
+            ("videoDuration", Value::from(3)),
+            ("videoDuration", Value::from(31)),
+            ("videoResolution", Value::from("8K")),
+            ("videoAnalysisPrompt", Value::from(42)),
+            ("videoAnalysisPrompt", Value::from("x".repeat(20_001))),
+            // JavaScript's limit counts UTF-16 code units, including surrogates.
+            ("videoAnalysisPrompt", Value::from("🎬".repeat(10_001))),
+        ] {
+            let mut value = fixture.clone();
+            value["nodes"][11][field] = invalid;
+            assert!(
+                parse_document(&serde_json::to_vec(&value).unwrap(), None, None, "now").is_err(),
+                "{field}"
+            );
+        }
+        for prompt in [String::new(), "x".repeat(20_000), "🎬".repeat(10_000)] {
+            let mut value = fixture.clone();
+            value["nodes"][11]["videoAnalysisPrompt"] = Value::from(prompt);
+            assert!(
+                parse_document(&serde_json::to_vec(&value).unwrap(), None, None, "now").is_ok()
+            );
+        }
     }
 
     #[test]

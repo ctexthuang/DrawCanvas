@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "id": "b8c935cf-53c5-43d2-bad8-111111111111",
+  "name": "main v0.0.10 合成兼容样例",
+  "nodes": [
+    {
+      "type": "prompt",
+      "id": "main-prompt",
+      "title": "prompt",
+      "x": 0,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "storyboard",
+      "id": "main-storyboard",
+      "title": "storyboard",
+      "x": 400,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "shot-list",
+      "id": "main-shot-list",
+      "title": "shot-list",
+      "x": 800,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "generator",
+      "id": "main-generator",
+      "title": "generator",
+      "x": 1200,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "compositor",
+      "id": "main-compositor",
+      "title": "compositor",
+      "x": 1600,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "image",
+      "id": "main-image",
+      "title": "image",
+      "x": 2000,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "layer-split",
+      "id": "main-layer-split",
+      "title": "layer-split",
+      "x": 2400,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "reference-folder",
+      "id": "main-reference-folder",
+      "title": "reference-folder",
+      "x": 2800,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "note",
+      "id": "main-note",
+      "title": "note",
+      "x": 3200,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "chat",
+      "id": "main-chat",
+      "title": "chat",
+      "x": 3600,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    },
+    {
+      "type": "video",
+      "id": "main-video",
+      "title": "video",
+      "x": 4000,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      },
+      "videoDuration": 30,
+      "videoResolution": "4K",
+      "videoRatio": "adaptive"
+    },
+    {
+      "type": "video-reference",
+      "id": "main-video-reference",
+      "title": "video-reference",
+      "x": 4400,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      },
+      "videoFileName": "main-reference.webm",
+      "videoAnalysisPrompt": "低角度推进，城市夜景，最后切至人物特写。"
+    },
+    {
+      "type": "audio",
+      "id": "main-audio",
+      "title": "audio",
+      "x": 4800,
+      "y": 0,
+      "futureNode": {
+        "kept": true
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "reference-to-prompt",
+      "from": "main-video-reference",
+      "to": "main-prompt"
+    }
+  ],
+  "viewport": {
+    "x": 0,
+    "y": 0,
+    "zoom": 1
+  },
+  "updatedAt": "2026-12-04T00:00:00.000Z",
+  "futureDocument": {
+    "kept": true
+  }
+}

@@ -18,14 +18,17 @@ use std::sync::{Arc, Mutex};
 use drawcanvas_core::api::{
     ApplyGraphOperationRequest, CancelTaskRequest, CanvasDocument, CanvasGenerationStatus,
     CanvasNode, CanvasNodeType, CanvasViewport, CatalogStatus, CloseDocumentRequest,
-    ConfigRevision, CoreApp, CoreAppConfig, CreateDocumentRequest, DocumentRevision,
-    DocumentSession, Durability, GetDocumentSnapshotRequest, GetModelCatalogRequest,
+    ConfigRevision, CoreApp, CoreAppConfig, CreateDocumentRequest, DeleteDocumentRequest,
+    DocumentAccessReason, DocumentRevision, DocumentSession, Durability, ExportDocumentRequest,
+    ExternalProjectSource, GetDocumentSnapshotRequest, GetModelCatalogRequest,
     GetModelConfigRequest, GetTaskRequest, GraphOperation, ImportDocumentRequest,
-    ImportMediaRequest, ListDocumentTasksRequest, MediaKind, MockTaskBackend, ModelConfigInput,
-    ModelKind, ModelRoutes as CoreModelRoutes, NodePatch, OpenDocumentRequest, Patch,
-    ProviderConfigInput, ReadImageMediaRequest, RepairTaskRegistrationRequest, RunMode,
-    SaveDocumentRequest, SaveOutcome, SetModelConfigRequest, SubmitImageTaskRequest, TaskSnapshot,
-    TaskState,
+    ImportMediaRequest, ImportedImage, ListDocumentTasksRequest, ListDocumentsRequest, MediaKind,
+    MockTaskBackend, ModelConfigInput, ModelKind, ModelRoutes as CoreModelRoutes,
+    MoveGraphHistoryRequest, NodePatch, OpenDocumentRequest, OpenRecentDocumentRequest, Patch,
+    ProviderConfigInput, ReadImageMediaRequest, RecentProjectLocation, RecordDocumentAccessRequest,
+    RepairTaskRegistrationRequest, RunMode, SaveDocumentRequest, SaveOutcome,
+    SetModelConfigRequest, SubmitImageTaskRequest, TaskSnapshot, TaskState, VideoRatio,
+    VideoResolution,
 };
 use drawcanvas_core::error::DesktopError;
 use drawcanvas_core::layout::NativeLayout;
@@ -33,14 +36,17 @@ use gpui::{App, AppContext, Image, ImageFormat, Task};
 
 use crate::canvas::geometry::Point;
 
-use super::commands::{BackendError, EditorBackend, EditorCommand, GenerationRow, PrepareSource};
+use super::commands::{
+    BackendError, EditorBackend, EditorCommand, FolderImageAction, GenerationRow,
+    MAX_FOLDER_IMAGES, PrepareSource, is_importable_image,
+};
 use super::model::{
     BackendEvent, BackendMode, BackendResult, CatalogAdapterView, CatalogImageSizingView,
     CatalogModelTemplateView, CatalogSnapshotView, ConnectionView, DocumentView, DurabilityView,
     GenerationBatchResult, GenerationReadyRow, ModelConfigSaved, ModelConfigView, ModelConfigWrite,
-    ModelKindView, ModelRoutesView, ModelView, NodeView, ProviderView, SaveView, SessionView,
-    TaskExecutionModeView, TaskFailureView, TaskStateView, TaskUpdateView, TaskView,
-    viewport_from_parts, viewport_to_parts,
+    ModelKindView, ModelRoutesView, ModelView, NodeView, ProviderView, RecentDocumentsView,
+    RecentProjectView, SaveView, SessionView, TaskExecutionModeView, TaskFailureView,
+    TaskStateView, TaskUpdateView, TaskView, viewport_from_parts, viewport_to_parts,
 };
 
 struct WorkerCommand {
@@ -55,9 +61,8 @@ struct WorkerCommand {
     command: EditorCommand,
 }
 
-/// One prepared but not yet displayed document candidate. It owns a core
-/// session, so releasing it must close exactly that session; adopting it is
-/// the only step that makes it the current session.
+/// One prepared document candidate. New/other documents own a session;
+/// duplicate opens may borrow the current one. Only adoption attaches sources.
 struct Candidate {
     intent_id: u64,
     /// Source document/epoch captured at preparation. `None` source document
@@ -66,6 +71,10 @@ struct Candidate {
     source_epoch: u64,
     document: DocumentView,
     session: DocumentSession,
+    external_source: Option<ExternalProjectSource>,
+    /// A duplicate file open can borrow the current session. Releasing this
+    /// candidate must never close that session or change its epoch.
+    owns_session: bool,
 }
 
 /// One confirmed close that may authorize adopting a prepared candidate: only
@@ -80,6 +89,10 @@ struct ClosedTransition {
 
 #[derive(Default)]
 struct WorkerSession {
+    /// Detached copy of this session's selection. The UI sees only a marker.
+    clipboard: Option<drawcanvas_core::api::GraphSelection>,
+    /// Retain picker-authorized sources across canvas changes for metadata retry.
+    external_sources: BTreeMap<String, ExternalProjectSource>,
     /// Monotonic session generation: bumped by every successful open and close.
     epoch: u64,
     document_id: Option<String>,
@@ -299,6 +312,10 @@ fn backend_event(
             Some(document_id.clone()),
             Some(session_guard(session).epoch),
         ),
+        BackendResult::DocumentDeleted {
+            session_closed: true,
+            ..
+        } => (target_document_id, Some(session_guard(session).epoch)),
         _ => (target_document_id, None),
     };
     BackendEvent {
@@ -314,7 +331,10 @@ fn backend_event(
 fn needs_document(command: &EditorCommand) -> bool {
     !matches!(
         command,
-        EditorCommand::NewDocument { .. }
+        EditorCommand::ListDocuments
+            | EditorCommand::RecordDocumentAccess { .. }
+            | EditorCommand::DeleteDocument { .. }
+            | EditorCommand::NewDocument { .. }
             | EditorCommand::OpenDocument { .. }
             | EditorCommand::PrepareDocument { .. }
             | EditorCommand::AdoptCandidate { .. }
@@ -337,6 +357,65 @@ fn execute(
     // a candidate deliberately outlives the current session's close. All other
     // commands keep the strict epoch check below.
     match &command {
+        EditorCommand::ListDocuments => {
+            return match app.list_documents(ListDocumentsRequest { limit: 100 }) {
+                Ok(listing) => BackendResult::DocumentsListed {
+                    listing: RecentDocumentsView {
+                        projects: listing
+                            .documents
+                            .into_iter()
+                            .map(|document| RecentProjectView {
+                                document_id: document.document_id,
+                                file_sha256: document.file_sha256,
+                                external_sha256: document.external_sha256,
+                                external_file: document.location == RecentProjectLocation::File,
+                                name: document.name,
+                                updated_at: document.updated_at,
+                                updated_at_millis: document.updated_at_millis,
+                                node_count: document.node_count,
+                                colors: document.colors,
+                            })
+                            .collect(),
+                        readable_count: listing.readable_count,
+                        unreadable_count: listing.unreadable_count,
+                        complete: listing.complete,
+                        access_warning: listing.access_warning,
+                    },
+                },
+                Err(error) => failed(error),
+            };
+        }
+        EditorCommand::RecordDocumentAccess {
+            document_id,
+            opened,
+        } => {
+            if session_guard(session).candidates.contains_key(document_id) {
+                return rejected("STORAGE_CONFLICT", "候选画布尚未采用，不记录最近访问");
+            }
+            let external_source = session_guard(session)
+                .external_sources
+                .get(document_id)
+                .cloned();
+            return match app.record_document_access(RecordDocumentAccessRequest {
+                document_id: document_id.clone(),
+                reason: if *opened {
+                    DocumentAccessReason::Opened
+                } else {
+                    DocumentAccessReason::Saved
+                },
+                external_source,
+            }) {
+                Ok(outcome) => BackendResult::DocumentAccessRecorded {
+                    document_id: outcome.document_id,
+                    durability: if outcome.durability == Durability::Synced {
+                        DurabilityView::Synced
+                    } else {
+                        DurabilityView::Unknown
+                    },
+                },
+                Err(error) => failed(error),
+            };
+        }
         EditorCommand::PrepareDocument { intent_id, source } => {
             return prepare_candidate(app, session, command_epoch, *intent_id, source.clone());
         }
@@ -372,19 +451,61 @@ fn execute(
         return rejected("STORAGE_CONFLICT", "已有活动会话，拒绝切换文档");
     }
     match command {
-        EditorCommand::NewDocument { name } => {
-            match app.create_document(CreateDocumentRequest {
-                name,
-                document_id: None,
+        EditorCommand::DeleteDocument {
+            document_id,
+            file_sha256,
+            external_sha256,
+            expected_revision,
+            confirm_absence,
+        } => {
+            let is_current = current(session).is_some_and(|(id, _)| id == document_id);
+            if is_current != expected_revision.is_some()
+                || session_guard(session).candidates.contains_key(&document_id)
+            {
+                return rejected(
+                    "STORAGE_CONFLICT",
+                    "项目会话已变化或仍是导航候选，请重新确认删除",
+                );
+            }
+            let expected_revision = match expected_revision.map(DocumentRevision::new).transpose() {
+                Ok(revision) => revision,
+                Err(error) => return failed(error),
+            };
+            match app.delete_document(DeleteDocumentRequest {
+                document_id,
+                expected_file_sha256: file_sha256,
+                expected_external_sha256: external_sha256,
+                expected_revision,
+                confirm_absence,
             }) {
                 Ok(outcome) => {
-                    let document = document_view(&outcome.document, &outcome.session);
-                    remember_open(session, &document, outcome.session);
-                    BackendResult::Opened { document }
+                    session_guard(session)
+                        .external_sources
+                        .remove(&outcome.document_id);
+                    if outcome.session_closed {
+                        clear_session(session);
+                    }
+                    BackendResult::DocumentDeleted {
+                        document_id: outcome.document_id,
+                        session_closed: outcome.session_closed,
+                        durability: match outcome.durability {
+                            Durability::Synced => DurabilityView::Synced,
+                            Durability::Unknown => DurabilityView::Unknown,
+                            Durability::BestEffort => DurabilityView::BestEffort,
+                        },
+                    }
                 }
                 Err(error) => failed(error),
             }
         }
+        EditorCommand::NewDocument { name } => match create_document(app, session, name) {
+            Ok(outcome) => {
+                let document = document_view(&outcome.document, &outcome.session);
+                remember_open(session, &document, outcome.session);
+                BackendResult::Opened { document }
+            }
+            Err(error) => failed(error),
+        },
         EditorCommand::GetModelConfig => match app.get_model_config(GetModelConfigRequest {}) {
             Ok(snapshot) => BackendResult::ModelConfigLoaded {
                 config: model_config_view(&snapshot),
@@ -399,7 +520,50 @@ fn execute(
         },
         EditorCommand::SetModelConfig { write } => write_model_config(app, write),
         EditorCommand::ReadImage { file_name } => read_image(app, file_name),
+        EditorCommand::ExportDocument { target } => {
+            let Some(target_path) = target.to_str() else {
+                return rejected("INVALID_INPUT", "导出路径不是有效的 UTF-8 字符串");
+            };
+            let Some((document_id, revision)) = current(session) else {
+                return rejected("NO_DOCUMENT", "还没有打开画布，保存文件未执行");
+            };
+            match app.export_document(ExportDocumentRequest {
+                document_id: document_id.clone(),
+                expected_revision: revision,
+                target_path: target_path.to_owned(),
+            }) {
+                Ok(outcome) => {
+                    if outcome.durability == Durability::Synced {
+                        session_guard(session).external_sources.insert(
+                            document_id.clone(),
+                            ExternalProjectSource {
+                                path: target_path.to_owned(),
+                                source_document_id: document_id,
+                            },
+                        );
+                    }
+                    BackendResult::DocumentExported {
+                        durability: match outcome.durability {
+                            Durability::Synced => DurabilityView::Synced,
+                            Durability::Unknown => DurabilityView::Unknown,
+                            Durability::BestEffort => DurabilityView::BestEffort,
+                        },
+                    }
+                }
+                Err(error) => failed(error),
+            }
+        }
         EditorCommand::ImportImage { source, at } => import_image(app, session, source, at),
+        EditorCommand::ImportFolderImages {
+            node,
+            expected_files,
+            sources,
+        } => import_folder_images(app, session, node, expected_files, sources),
+        EditorCommand::ImportImageNode {
+            node,
+            expected_file,
+            sources,
+        } => import_image_node(app, session, node, expected_file, sources),
         EditorCommand::AddNode { node_type, x, y } => add_node(app, session, &node_type, x, y),
         EditorCommand::UpdateGenerationSettings {
             node,
@@ -539,6 +703,141 @@ fn execute(
                 viewport: viewport(x, y, zoom),
             },
         ),
+        EditorCommand::GroupImages { nodes } => graph(
+            app,
+            session,
+            GraphOperation::GroupImages { node_ids: nodes },
+        ),
+        EditorCommand::EditFolderImage {
+            node,
+            expected_files,
+            index,
+            action,
+        } => {
+            let Some((document_id, _)) = current(session) else {
+                return rejected("NO_DOCUMENT", "还没有打开画布");
+            };
+            let snapshot =
+                match app.get_document_snapshot(GetDocumentSnapshotRequest { document_id }) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return failed(error),
+                };
+            let Some(folder) = snapshot.document.nodes.iter().find(|candidate| {
+                candidate.id == node && candidate.node_type == CanvasNodeType::ReferenceFolder
+            }) else {
+                return rejected("INVALID_INPUT", "目标节点不是参考图文件夹");
+            };
+            let mut files = folder.image_file_names.clone().unwrap_or_default();
+            if files != expected_files {
+                return rejected("FOLDER_CHANGED", "参考图列表已更改，请按当前列表重新操作");
+            }
+            if index >= files.len() {
+                return rejected("INVALID_INPUT", "参考图位置无效，当前内容保留");
+            }
+            match action {
+                FolderImageAction::Earlier if index > 0 => files.swap(index, index - 1),
+                FolderImageAction::Later if index + 1 < files.len() => files.swap(index, index + 1),
+                FolderImageAction::Remove => {
+                    let file = files[index].clone();
+                    files.retain(|candidate| candidate != &file);
+                }
+                _ => {}
+            }
+            graph(
+                app,
+                session,
+                GraphOperation::UpdateNode {
+                    node_id: node,
+                    patch: NodePatch {
+                        image_file_names: Patch::Set(files),
+                        ..NodePatch::default()
+                    },
+                },
+            )
+        }
+        EditorCommand::SetFolderCollapsed { node, collapsed } => {
+            let Some((document_id, _)) = current(session) else {
+                return rejected("NO_DOCUMENT", "还没有打开画布");
+            };
+            let snapshot =
+                match app.get_document_snapshot(GetDocumentSnapshotRequest { document_id }) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return failed(error),
+                };
+            if !snapshot.document.nodes.iter().any(|candidate| {
+                candidate.id == node && candidate.node_type == CanvasNodeType::ReferenceFolder
+            }) {
+                return rejected("INVALID_INPUT", "目标节点不是参考图文件夹");
+            }
+            graph(
+                app,
+                session,
+                GraphOperation::UpdateNode {
+                    node_id: node,
+                    patch: NodePatch {
+                        collapsed: Patch::Set(collapsed),
+                        ..NodePatch::default()
+                    },
+                },
+            )
+        }
+        EditorCommand::CopyNodes { nodes } => {
+            let Some((document_id, revision)) = current(session) else {
+                return rejected("NO_DOCUMENT", "还没有打开画布，复制未执行");
+            };
+            match app.copy_graph_selection(drawcanvas_core::api::CopyGraphSelectionRequest {
+                document_id,
+                expected_revision: revision,
+                node_ids: nodes,
+            }) {
+                Ok(selection) => {
+                    let result = BackendResult::GraphCopied {
+                        marker: selection.marker.clone(),
+                        count: selection.nodes.len(),
+                    };
+                    session_guard(session).clipboard = Some(selection);
+                    result
+                }
+                Err(error) => failed(error),
+            }
+        }
+        EditorCommand::PasteNodes { marker, at } => {
+            let selection = session_guard(session).clipboard.clone();
+            let Some(selection) = selection.filter(|selection| selection.marker == marker) else {
+                return rejected("CLIPBOARD_CHANGED", "节点剪贴板已失效，请重新复制");
+            };
+            graph(
+                app,
+                session,
+                GraphOperation::PasteNodes {
+                    selection,
+                    x: f64::from(at.x),
+                    y: f64::from(at.y),
+                },
+            )
+        }
+        EditorCommand::MoveGraphHistory { redo } => {
+            let Some((document_id, revision)) = current(session) else {
+                return rejected("NO_DOCUMENT", "还没有打开画布：撤销／重做未执行");
+            };
+            match app.move_graph_history(MoveGraphHistoryRequest {
+                document_id,
+                expected_revision: revision,
+                redo,
+            }) {
+                Ok(outcome) => {
+                    let document = document_view(&outcome.document, &outcome.session);
+                    let changed = outcome.revision != revision;
+                    remember_document(session, &document, outcome.session);
+                    BackendResult::GraphApplied {
+                        document,
+                        changed,
+                        affected: outcome.affected_node_ids,
+                    }
+                }
+                Err(error) => failed(error),
+            }
+        }
         EditorCommand::RefreshTasks => {
             let Some((document_id, _)) = current(session) else {
                 return rejected("NO_DOCUMENT", "还没有打开画布：任务表未读取");
@@ -681,7 +980,9 @@ fn execute(
             refresh_task_update(app, session, &document_id, operation_error)
         }
         // Handled by the early candidate match above; unreachable by design.
-        EditorCommand::PrepareDocument { .. }
+        EditorCommand::ListDocuments
+        | EditorCommand::RecordDocumentAccess { .. }
+        | EditorCommand::PrepareDocument { .. }
         | EditorCommand::AdoptCandidate { .. }
         | EditorCommand::ReleaseCandidate { .. } => rejected("INTERNAL", "候选命令未在入口处理"),
     }
@@ -691,6 +992,36 @@ fn execute(
 /// touching the current session, its epoch or the displayed document. Import
 /// may publish managed files; that side effect is reported by the candidate
 /// being adopted later, never rolled back by a release.
+fn create_document(
+    app: &CoreApp,
+    session: &Arc<Mutex<WorkerSession>>,
+    name: Option<String>,
+) -> drawcanvas_core::error::DesktopResult<drawcanvas_core::api::CreateDocumentOutcome> {
+    let name = match name {
+        Some(name) => name,
+        None => {
+            let listing = app.list_documents(ListDocumentsRequest { limit: 100 })?;
+            let mut names: Vec<_> = listing.documents.into_iter().map(|doc| doc.name).collect();
+            if let Some((document_id, _)) = current(session) {
+                names.push(
+                    app.get_document_snapshot(GetDocumentSnapshotRequest { document_id })?
+                        .document
+                        .name,
+                );
+            }
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            super::recent_projects::next_untitled_name(names.iter().map(String::as_str), now_ms)
+        }
+    };
+    app.create_document(CreateDocumentRequest {
+        name: Some(name),
+        document_id: None,
+    })
+}
+
 fn prepare_candidate(
     app: &CoreApp,
     session: &Arc<Mutex<WorkerSession>>,
@@ -717,22 +1048,43 @@ fn prepare_candidate(
         }
         (guard.document_id.clone(), guard.epoch)
     };
-    let (document, core_session) = match source {
-        PrepareSource::New { name } => match app.create_document(CreateDocumentRequest {
-            name,
-            document_id: None,
-        }) {
-            Ok(outcome) => (outcome.document, outcome.session),
+    let (document, core_session, external_source, owns_session) = match source {
+        PrepareSource::Managed { document_id } => {
+            match app.open_recent_document(OpenRecentDocumentRequest { document_id }) {
+                Ok(outcome) => (
+                    outcome.opened.document,
+                    outcome.opened.session,
+                    outcome.external_source,
+                    true,
+                ),
+                Err(error) => return failed(error),
+            }
+        }
+        PrepareSource::New { name } => match create_document(app, session, name) {
+            Ok(outcome) => (outcome.document, outcome.session, None, true),
             Err(error) => return failed(error),
         },
         PrepareSource::Import { source } => {
             let Some(source_path) = source.to_str() else {
                 return rejected("INVALID_INPUT", "导入路径不是有效的 UTF-8 字符串");
             };
-            match app.import_document(ImportDocumentRequest {
+            match app.open_project_file(ImportDocumentRequest {
                 source_path: source_path.to_owned(),
             }) {
-                Ok(outcome) => (outcome.document, outcome.session),
+                Ok(outcome) => {
+                    if outcome.already_open
+                        && source_document_id.as_deref()
+                            != Some(outcome.opened.document_id.as_str())
+                    {
+                        return rejected("STORAGE_CONFLICT", "项目已由其他会话打开，当前画布保留");
+                    }
+                    (
+                        outcome.opened.document,
+                        outcome.opened.session,
+                        Some(outcome.external_source),
+                        !outcome.already_open,
+                    )
+                }
                 Err(error) => return failed(error),
             }
         }
@@ -747,6 +1099,8 @@ fn prepare_candidate(
             source_epoch,
             document: document.clone(),
             session: core_session,
+            external_source,
+            owns_session,
         },
     );
     BackendResult::CandidatePrepared {
@@ -764,19 +1118,39 @@ fn adopt_candidate(
     candidate_id: &str,
 ) -> BackendResult {
     let mut guard = session_guard(session);
-    // C1: adoption never overwrites a live current document, even with a
-    // matching intent/candidate.
-    if guard.document_id.is_some() {
-        return rejected(
-            "STORAGE_CONFLICT",
-            "当前画布仍处于活动会话：不能采用候选画布（旧画布保留）",
-        );
-    }
     let Some(candidate) = guard.candidates.get(candidate_id) else {
         return rejected("NOT_FOUND", "画布候选不存在或已释放，采用未执行");
     };
     if candidate.intent_id != intent_id {
         return rejected("STALE_SESSION", "画布候选属于另一导航意图，采用未执行");
+    }
+    if !candidate.owns_session {
+        if guard.document_id.as_deref() != Some(candidate_id)
+            || candidate.source_document_id.as_deref() != Some(candidate_id)
+            || guard.epoch != candidate.source_epoch
+        {
+            return rejected("STALE_SESSION", "重复打开的来源会话已变化，复用未执行");
+        }
+        let candidate = guard
+            .candidates
+            .remove(candidate_id)
+            .expect("candidate checked");
+        if let Some(source) = candidate.external_source {
+            guard
+                .external_sources
+                .insert(candidate_id.to_owned(), source);
+        }
+        return BackendResult::CurrentDocumentReused {
+            intent_id,
+            document_id: candidate_id.to_owned(),
+        };
+    }
+    // C1: an owned candidate never replaces a still-live current document.
+    if guard.document_id.is_some() {
+        return rejected(
+            "STORAGE_CONFLICT",
+            "当前画布仍处于活动会话：不能采用候选画布（旧画布保留）",
+        );
     }
     if let Some(source_document_id) = &candidate.source_document_id {
         let Some(closed) = guard.closed_for_intent.as_ref() else {
@@ -800,6 +1174,11 @@ fn adopt_candidate(
         .candidates
         .remove(candidate_id)
         .expect("candidate checked above");
+    if let Some(source) = candidate.external_source {
+        guard
+            .external_sources
+            .insert(candidate_id.to_owned(), source);
+    }
     remember_open_in(&mut guard, &candidate.document, candidate.session);
     BackendResult::Opened {
         document: candidate.document,
@@ -817,7 +1196,7 @@ fn release_candidate(
     intent_id: u64,
     candidate_id: &str,
 ) -> BackendResult {
-    let (owned, revision) = {
+    let revision = {
         let guard = session_guard(session);
         let Some(candidate) = guard.candidates.get(candidate_id) else {
             return BackendResult::CandidateReleased {
@@ -828,9 +1207,21 @@ fn release_candidate(
         if candidate.intent_id != intent_id {
             return rejected("STALE_SESSION", "画布候选属于另一导航意图，释放未执行");
         }
-        (true, candidate.session.revision)
+        if !candidate.owns_session {
+            // The worker is serial: remove only the borrowed handle below,
+            // never call core close on the current session.
+            None
+        } else {
+            Some(candidate.session.revision)
+        }
     };
-    debug_assert!(owned);
+    let Some(revision) = revision else {
+        session_guard(session).candidates.remove(candidate_id);
+        return BackendResult::CandidateReleased {
+            intent_id,
+            candidate_id: candidate_id.to_owned(),
+        };
+    };
     match app.close_document(CloseDocumentRequest {
         document_id: candidate_id.to_owned(),
         expected_revision: revision,
@@ -917,6 +1308,206 @@ fn import_image(
     )
 }
 
+/// Media publication uses the existing durable core capability. All graph
+/// changes form one patch; on a later failure, published media stays available
+/// (the core's B2 rule forbids deleting files another document may have reused).
+fn import_folder_images(
+    app: &CoreApp,
+    session: &Arc<Mutex<WorkerSession>>,
+    node: String,
+    expected_files: Vec<String>,
+    sources: Vec<std::path::PathBuf>,
+) -> BackendResult {
+    if let Some(error) = image_sources_error(&sources) {
+        return error;
+    }
+    let Some((document_id, revision)) = current(session) else {
+        return rejected("NO_DOCUMENT", "还没有打开画布");
+    };
+    let snapshot = match app.get_document_snapshot(GetDocumentSnapshotRequest { document_id }) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return failed(error),
+    };
+    if snapshot.session.revision != revision {
+        return rejected("STORAGE_CONFLICT", "画布修订已变化，未开始导入图片");
+    }
+    let Some(folder) = snapshot.document.nodes.iter().find(|candidate| {
+        candidate.id == node && candidate.node_type == CanvasNodeType::ReferenceFolder
+    }) else {
+        return rejected("INVALID_INPUT", "目标节点不是参考图文件夹");
+    };
+    let original = folder.image_file_names.clone().unwrap_or_default();
+    if original != expected_files {
+        return rejected(
+            "FOLDER_CHANGED",
+            "参考图列表已更改，请按当前列表重新选择图片",
+        );
+    }
+    if original.len() >= MAX_FOLDER_IMAGES {
+        return rejected("INVALID_INPUT", "已达到 50 张上限");
+    }
+    let mut files = Vec::new();
+    for file in original {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let images = match import_local_images(app, sources, "文件夹") {
+        Ok(images) => images,
+        Err(error) => return failed(error),
+    };
+    for image in images {
+        if files.len() < MAX_FOLDER_IMAGES && !files.contains(&image.file_name) {
+            files.push(image.file_name);
+        }
+    }
+    let mut result = graph(
+        app,
+        session,
+        GraphOperation::UpdateNode {
+            node_id: node,
+            patch: NodePatch {
+                image_file_names: Patch::Set(files),
+                ..NodePatch::default()
+            },
+        },
+    );
+    if let BackendResult::Failed { message, .. } = &mut result {
+        message.push_str("；文件夹未更改，已导入的媒体保留，可重新选择图片");
+    }
+    result
+}
+
+fn image_sources_error(sources: &[std::path::PathBuf]) -> Option<BackendResult> {
+    if sources.is_empty() || sources.len() > MAX_FOLDER_IMAGES {
+        return Some(rejected("INVALID_INPUT", "每次请选择 1 至 50 张图片"));
+    }
+    if sources
+        .iter()
+        .any(|source| source.to_str().is_none() || !is_importable_image(source))
+    {
+        return Some(rejected("INVALID_FILE", "只支持 PNG、JPG、JPEG、WEBP 图片"));
+    }
+    None
+}
+
+/// Preserve Unicode characters while enforcing main's 200 UTF-16-unit title
+/// budget. A filesystem path is never used as a display title.
+fn local_image_title(source: &std::path::Path) -> String {
+    let title = source
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .trim();
+    let mut units = 0;
+    let title: String = title
+        .chars()
+        .take_while(|ch| {
+            units += ch.len_utf16();
+            units <= 200
+        })
+        .collect();
+    if title.is_empty() {
+        String::from("本地图片")
+    } else {
+        title
+    }
+}
+
+/// Only called after count/format/target/revision guards. Core owns bounded
+/// file reads and durable publication; B2 retains published media on failure.
+fn import_local_images(
+    app: &CoreApp,
+    sources: Vec<std::path::PathBuf>,
+    target: &str,
+) -> Result<Vec<ImportedImage>, DesktopError> {
+    let mut images = Vec::new();
+    for source in sources {
+        let source_path = source.to_str().expect("validated UTF-8").to_owned();
+        let media = app
+            .import_media(ImportMediaRequest { source_path })
+            .map_err(|error| {
+                let suffix = if images.is_empty() {
+                    "可重新选择图片"
+                } else {
+                    "已导入的媒体保留，可重新选择图片"
+                };
+                DesktopError::new(
+                    error.code(),
+                    error.detail(),
+                    format!("{}；{target}未更改，{suffix}", error.message()),
+                )
+            })?;
+        if media.kind != MediaKind::Image {
+            return Err(DesktopError::new(
+                drawcanvas_core::error::ErrorCode::InvalidFile,
+                None,
+                format!("只支持导入图片；{target}未更改"),
+            ));
+        }
+        images.push(ImportedImage {
+            file_name: media.file_name,
+            title: local_image_title(&source),
+        });
+    }
+    Ok(images)
+}
+
+fn import_image_node(
+    app: &CoreApp,
+    session: &Arc<Mutex<WorkerSession>>,
+    node: String,
+    expected_file: Option<String>,
+    sources: Vec<std::path::PathBuf>,
+) -> BackendResult {
+    if let Some(error) = image_sources_error(&sources) {
+        return error;
+    }
+    let Some((document_id, revision)) = current(session) else {
+        return rejected("NO_DOCUMENT", "还没有打开画布");
+    };
+    let snapshot = match app.get_document_snapshot(GetDocumentSnapshotRequest { document_id }) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return failed(error),
+    };
+    if snapshot.session.revision != revision {
+        return rejected("STORAGE_CONFLICT", "画布修订已变化，未开始导入图片");
+    }
+    let Some(image) = snapshot
+        .document
+        .nodes
+        .iter()
+        .find(|image| image.id == node && image.node_type == CanvasNodeType::Image)
+    else {
+        return rejected("INVALID_INPUT", "目标节点不是图片节点");
+    };
+    if image.image_file_name != expected_file {
+        return rejected("IMAGE_CHANGED", "图片节点已变化，请重新选择图片");
+    }
+    if matches!(
+        image.generation_status,
+        Some(CanvasGenerationStatus::Queued | CanvasGenerationStatus::Generating)
+    ) {
+        return rejected("INVALID_INPUT", "请等待图片生成结束后再导入");
+    }
+    let images = match import_local_images(app, sources, "图片节点") {
+        Ok(images) => images,
+        Err(error) => return failed(error),
+    };
+    let mut result = graph(
+        app,
+        session,
+        GraphOperation::ImportImagesIntoNode {
+            node_id: node,
+            images,
+        },
+    );
+    if let BackendResult::Failed { message, .. } = &mut result {
+        message.push_str("；图片节点未更改，已导入的媒体保留，可重新选择图片");
+    }
+    result
+}
+
 fn image_node(file_name: String, at: Point) -> CanvasNode {
     CanvasNode {
         node_type: CanvasNodeType::Image,
@@ -951,6 +1542,7 @@ fn image_node(file_name: String, at: Point) -> CanvasNode {
         storyboard_shot_count: None,
         storyboard_shots: None,
         video_file_name: None,
+        video_analysis_prompt: None,
         video_prompt_id: None,
         video_duration: None,
         video_resolution: None,
@@ -964,7 +1556,7 @@ fn image_node(file_name: String, at: Point) -> CanvasNode {
     }
 }
 
-/// Builds one minimal prompt/note/generator node with the React defaults and
+/// Builds a canvas node with the main version's defaults and
 /// adds it through `add_node`; the node id is left empty for the core.
 fn add_node(
     app: &CoreApp,
@@ -974,7 +1566,7 @@ fn add_node(
     y: f64,
 ) -> BackendResult {
     let Some(node_type) = parse_node_type(node_type) else {
-        return rejected("INVALID_INPUT", "只支持添加提示词、便签或生成器节点");
+        return rejected("INVALID_INPUT", "不支持的画布节点类型");
     };
     let Some((document_id, _revision)) = current(session) else {
         return rejected("NO_DOCUMENT", "还没有打开画布，添加未执行");
@@ -1473,6 +2065,7 @@ fn result_image_node(row: &GenerationRow, title: String, x: f64, y: f64) -> Canv
         storyboard_shot_count: None,
         storyboard_shots: None,
         video_file_name: None,
+        video_analysis_prompt: None,
         video_prompt_id: None,
         video_duration: None,
         video_resolution: None,
@@ -1509,8 +2102,18 @@ fn generation_batch_result(
 fn parse_node_type(value: &str) -> Option<CanvasNodeType> {
     match value {
         "prompt" => Some(CanvasNodeType::Prompt),
+        "storyboard" => Some(CanvasNodeType::Storyboard),
+        "shot-list" => Some(CanvasNodeType::ShotList),
+        "compositor" => Some(CanvasNodeType::Compositor),
+        "image" => Some(CanvasNodeType::Image),
+        "layer-split" => Some(CanvasNodeType::LayerSplit),
+        "reference-folder" => Some(CanvasNodeType::ReferenceFolder),
+        "chat" => Some(CanvasNodeType::Chat),
         "note" => Some(CanvasNodeType::Note),
         "generator" => Some(CanvasNodeType::Generator),
+        "video" => Some(CanvasNodeType::Video),
+        "video-reference" => Some(CanvasNodeType::VideoReference),
+        "audio" => Some(CanvasNodeType::Audio),
         _ => None,
     }
 }
@@ -1525,7 +2128,30 @@ fn ui_node(node_type: CanvasNodeType, count: usize, x: f64, y: f64) -> CanvasNod
         ),
         CanvasNodeType::Note => ("新便签", String::from("记录一个新想法..."), "#ffdb5c"),
         CanvasNodeType::Generator => ("图像生成", String::from("跟随默认 · 模型未配置"), "#7c5cff"),
-        _ => ("节点", String::new(), "#aaff00"),
+        CanvasNodeType::Storyboard => ("分镜提示词", String::new(), "#f59e0b"),
+        CanvasNodeType::ShotList => ("分镜节点", String::new(), "#fbbf24"),
+        CanvasNodeType::Compositor => ("图片合成", String::new(), "#d879ff"),
+        CanvasNodeType::Image => (
+            "图片素材",
+            String::from("拖入图片，或连接生成节点"),
+            "#23c8ff",
+        ),
+        CanvasNodeType::LayerSplit => (
+            "图层拆分",
+            String::from("连接图片后识别可见图层"),
+            "#2dd4bf",
+        ),
+        CanvasNodeType::ReferenceFolder => {
+            ("参考图文件夹", String::from("批量管理参考图片"), "#38bdf8")
+        }
+        CanvasNodeType::Chat => ("AI 对话", String::from("开始一段创意对话"), "#fb7185"),
+        CanvasNodeType::Video => ("视频生成", String::new(), "#f97316"),
+        CanvasNodeType::VideoReference => ("视频素材", String::new(), "#38bdf8"),
+        CanvasNodeType::Audio => (
+            "语音生成",
+            String::from("连接提示词或输入旁白文本"),
+            "#14b8a6",
+        ),
     };
     CanvasNode {
         node_type,
@@ -1539,7 +2165,11 @@ fn ui_node(node_type: CanvasNodeType, count: usize, x: f64, y: f64) -> CanvasNod
         color: Some(String::from(color)),
         model_key: None,
         image_size: None,
-        generation_count: (node_type == CanvasNodeType::Generator).then_some(1),
+        generation_count: matches!(
+            node_type,
+            CanvasNodeType::Generator | CanvasNodeType::Compositor
+        )
+        .then_some(1),
         generation_status: None,
         generation_started_at: None,
         generation_completed_at: None,
@@ -1556,19 +2186,20 @@ fn ui_node(node_type: CanvasNodeType, count: usize, x: f64, y: f64) -> CanvasNod
         collapsed: None,
         workflow_status: None,
         workflow_error: None,
-        chat_messages: None,
-        storyboard_shot_count: None,
-        storyboard_shots: None,
+        chat_messages: (node_type == CanvasNodeType::Chat).then(Vec::new),
+        storyboard_shot_count: (node_type == CanvasNodeType::Storyboard).then_some(4),
+        storyboard_shots: (node_type == CanvasNodeType::ShotList).then(Vec::new),
         video_file_name: None,
+        video_analysis_prompt: None,
         video_prompt_id: None,
-        video_duration: None,
-        video_resolution: None,
-        video_ratio: None,
+        video_duration: (node_type == CanvasNodeType::Video).then_some(5),
+        video_resolution: (node_type == CanvasNodeType::Video).then_some(VideoResolution::P768),
+        video_ratio: (node_type == CanvasNodeType::Video).then_some(VideoRatio::R16x9),
         audio_file_name: None,
-        audio_voice_id: None,
-        audio_speed: None,
-        audio_pitch: None,
-        audio_emotion: None,
+        audio_voice_id: (node_type == CanvasNodeType::Audio).then(|| String::from("female-shaonv")),
+        audio_speed: (node_type == CanvasNodeType::Audio).then_some(1.0),
+        audio_pitch: (node_type == CanvasNodeType::Audio).then_some(0),
+        audio_emotion: (node_type == CanvasNodeType::Audio).then(String::new),
         extra: BTreeMap::new(),
     }
 }
@@ -1767,6 +2398,7 @@ fn remember_open_in(
     document: &DocumentView,
     core_session: DocumentSession,
 ) {
+    guard.clipboard = None;
     guard.epoch = guard.epoch.saturating_add(1);
     guard.closed_for_intent = None;
     guard.document_id = Some(document.document_id.clone());
@@ -1807,6 +2439,7 @@ fn remember_save_state(
 
 fn clear_session(session: &Arc<Mutex<WorkerSession>>) {
     let mut guard = session_guard(session);
+    guard.clipboard = None;
     guard.epoch = guard.epoch.saturating_add(1);
     guard.document_id = None;
     guard.revision = None;
@@ -2162,6 +2795,8 @@ fn session_view(session: &DocumentSession) -> SessionView {
         save_warning: session.save_warning,
         last_confirmed_revision: session.last_confirmed_revision.map(DocumentRevision::value),
         last_replaced_revision: session.last_replaced_revision.map(DocumentRevision::value),
+        undo_depth: session.undo_depth,
+        redo_depth: session.redo_depth,
     }
 }
 
@@ -2191,6 +2826,8 @@ fn node_view(node: &CanvasNode) -> NodeView {
         subtitle: node.subtitle.clone(),
         color: node.color.clone(),
         image_file: node.image_file_name.clone(),
+        image_files: node.image_file_names.clone().unwrap_or_default(),
+        collapsed: node.collapsed.unwrap_or(false),
         model_key: node.model_key.clone(),
         image_size: node.image_size.clone(),
         generation_count: node.generation_count,
@@ -2211,6 +2848,7 @@ fn node_type_key(node_type: CanvasNodeType) -> &'static str {
         CanvasNodeType::Note => "note",
         CanvasNodeType::Chat => "chat",
         CanvasNodeType::Video => "video",
+        CanvasNodeType::VideoReference => "video-reference",
         CanvasNodeType::Audio => "audio",
     }
 }
@@ -2237,6 +2875,7 @@ fn node_type_label(node_type: CanvasNodeType) -> String {
         CanvasNodeType::Note => "便签",
         CanvasNodeType::Chat => "对话",
         CanvasNodeType::Video => "视频",
+        CanvasNodeType::VideoReference => "视频素材",
         CanvasNodeType::Audio => "音频",
     })
 }
@@ -2302,6 +2941,7 @@ mod tests {
             storyboard_shot_count: None,
             storyboard_shots: None,
             video_file_name: None,
+            video_analysis_prompt: None,
             video_prompt_id: None,
             video_duration: None,
             video_resolution: None,
@@ -2340,6 +2980,8 @@ mod tests {
             &session,
             &document,
             DocumentSession {
+                undo_depth: 0,
+                redo_depth: 0,
                 document_id: String::from("doc"),
                 revision: DocumentRevision::new(3).expect("revision"),
                 last_confirmed_revision: None,
@@ -2376,6 +3018,8 @@ mod tests {
     #[test]
     fn save_outcome_mirrors_core_session_flags() {
         let session = Arc::new(Mutex::new(WorkerSession {
+            clipboard: None,
+            external_sources: BTreeMap::new(),
             epoch: 0,
             document_id: Some(String::from("doc")),
             revision: Some(DocumentRevision::new(3).expect("revision")),
@@ -2389,6 +3033,8 @@ mod tests {
             revision: DocumentRevision::new(4).expect("revision"),
             durability: Durability::Synced,
             session: DocumentSession {
+                undo_depth: 0,
+                redo_depth: 0,
                 document_id: String::from("doc"),
                 revision: DocumentRevision::new(4).expect("revision"),
                 last_confirmed_revision: Some(DocumentRevision::new(4).expect("revision")),
@@ -2440,6 +3086,8 @@ mod tests {
         // save outcome drives the session clean. On macOS this is Synced/
         // Saved; Unknown durability must not be accepted as a confirmation.
         let session = Arc::new(Mutex::new(WorkerSession {
+            clipboard: None,
+            external_sources: BTreeMap::new(),
             epoch: 0,
             document_id: Some(document_id.clone()),
             revision: Some(created.revision),
@@ -2698,6 +3346,8 @@ mod tests {
         use drawcanvas_core::error::ErrorCode;
 
         let session = Arc::new(Mutex::new(WorkerSession {
+            clipboard: None,
+            external_sources: BTreeMap::new(),
             epoch: 0,
             document_id: Some(String::from("doc")),
             revision: Some(DocumentRevision::new(3).expect("revision")),
@@ -2711,6 +3361,8 @@ mod tests {
             revision: DocumentRevision::new(4).expect("revision"),
             error: DesktopError::new(ErrorCode::IoError, None, "fsync 结果未知"),
             session: DocumentSession {
+                undo_depth: 0,
+                redo_depth: 0,
                 document_id: String::from("doc"),
                 revision: DocumentRevision::new(4).expect("revision"),
                 last_confirmed_revision: Some(DocumentRevision::new(4).expect("revision")),
@@ -2754,6 +3406,8 @@ mod tests {
             })
             .expect("create");
         let session = Arc::new(Mutex::new(WorkerSession {
+            clipboard: None,
+            external_sources: BTreeMap::new(),
             epoch: 0,
             document_id: Some(created.document_id.clone()),
             revision: Some(created.revision),
@@ -2790,6 +3444,2318 @@ mod tests {
     }
 
     #[test]
+    fn grouping_worker_keeps_media_projection_and_collapsed_geometry_across_history_and_reopen() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        run_event(&app, &session, 1, EditorCommand::NewDocument { name: None });
+        let source = layout.root().join("group-worker.png");
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\nworker").unwrap();
+        let mut nodes = Vec::new();
+        let mut files = Vec::new();
+        for i in 0..2 {
+            let imported = run_event(
+                &app,
+                &session,
+                2 + i,
+                EditorCommand::ImportImage {
+                    source: source.clone(),
+                    at: Point::new(i as f32 * 400.0, 20.0),
+                },
+            );
+            let BackendResult::GraphApplied {
+                document, affected, ..
+            } = imported.result
+            else {
+                panic!("import failed")
+            };
+            nodes.push(affected[0].clone());
+            files.push(document.nodes.last().unwrap().image_file.clone().unwrap());
+        }
+        let epoch = session_guard(&session).epoch;
+        assert!(
+            matches!(execute(&app,&session,epoch.saturating_sub(1),EditorCommand::GroupImages {nodes:nodes.clone()}),BackendResult::Failed {ref code,..} if code=="STALE_SESSION")
+        );
+        let grouped = run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::GroupImages {
+                nodes: nodes.clone(),
+            },
+        );
+        let BackendResult::GraphApplied {
+            document,
+            affected,
+            changed,
+        } = grouped.result
+        else {
+            panic!("group failed")
+        };
+        assert!(changed);
+        assert_eq!(document.nodes.len(), 1);
+        let id = document.document_id;
+        let folder = affected[0].clone();
+        assert_eq!(document.nodes[0].image_files, files);
+        assert_eq!(document.nodes[0].rect.h, 372.0);
+        let collapsed = run_event(
+            &app,
+            &session,
+            5,
+            EditorCommand::SetFolderCollapsed {
+                node: folder.clone(),
+                collapsed: true,
+            },
+        );
+        let BackendResult::GraphApplied { document, .. } = collapsed.result else {
+            panic!("collapse failed")
+        };
+        assert!(document.nodes[0].collapsed);
+        assert_eq!(document.nodes[0].rect.h, 98.0);
+        let undo = run_event(
+            &app,
+            &session,
+            6,
+            EditorCommand::MoveGraphHistory { redo: false },
+        );
+        let BackendResult::GraphApplied { document, .. } = undo.result else {
+            panic!("undo collapse failed")
+        };
+        assert!(!document.nodes[0].collapsed);
+        let undo = run_event(
+            &app,
+            &session,
+            7,
+            EditorCommand::MoveGraphHistory { redo: false },
+        );
+        let BackendResult::GraphApplied { document, .. } = undo.result else {
+            panic!("undo grouping failed")
+        };
+        assert_eq!(
+            document
+                .nodes
+                .iter()
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>(),
+            nodes
+        );
+        let redo = run_event(
+            &app,
+            &session,
+            8,
+            EditorCommand::MoveGraphHistory { redo: true },
+        );
+        let BackendResult::GraphApplied { document, .. } = redo.result else {
+            panic!("redo grouping failed")
+        };
+        assert_eq!(document.nodes[0].id, folder);
+        assert_eq!(document.nodes[0].image_files, files);
+        run_event(
+            &app,
+            &session,
+            9,
+            EditorCommand::Save {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+        );
+        run_event(
+            &app,
+            &session,
+            10,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        let reopened = run_event(
+            &app,
+            &session,
+            11,
+            EditorCommand::OpenDocument { document_id: id },
+        );
+        let BackendResult::Opened { document } = reopened.result else {
+            panic!("reopen failed")
+        };
+        assert_eq!(document.nodes[0].id, folder);
+        assert_eq!(document.nodes[0].image_files, files);
+        assert_eq!(document.session.undo_depth, 0);
+        assert_eq!(session_guard(&session).epoch, epoch + 2);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    struct FolderFixture {
+        layout: NativeLayout,
+        app: CoreApp,
+        session: Arc<Mutex<WorkerSession>>,
+        document: DocumentView,
+        files: Vec<String>,
+    }
+
+    fn folder_fixture() -> FolderFixture {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let names = [
+            "11111111-1111-4111-8111-111111111111.png",
+            "22222222-2222-4222-8222-222222222222.png",
+            "33333333-3333-4333-8333-333333333333.png",
+        ];
+        for file in names {
+            std::fs::write(
+                layout.root().join("library/images").join(file),
+                b"\x89PNG\r\n\x1a\nfolder-test",
+            )
+            .unwrap();
+        }
+        let files = vec![
+            names[0].into(),
+            names[1].into(),
+            names[0].into(),
+            names[2].into(),
+        ];
+        let id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let json = format!(
+            r##"{{
+          "version":1,"id":"{id}","name":"folder editing",
+          "nodes":[
+            {{"id":"f","type":"reference-folder","title":"Folder","subtitle":"keep subtitle","color":"#38bdf8","x":10,"y":20,"imageFileNames":{files:?},"collapsed":false,"future":{{"keep":true}}}},
+            {{"id":"g","type":"generator","title":"Generator","x":500,"y":20}},
+            {{"id":"i","type":"image","title":"Connected image","x":10,"y":500,"imageFileName":"{}"}}
+          ],
+          "connections":[{{"id":"i-f","from":"i","to":"f"}},{{"id":"f-g","from":"f","to":"g"}}],
+          "viewport":{{"x":0,"y":0,"zoom":1}},"updatedAt":"2026-12-09T00:00:00.000Z"
+        }}"##,
+            names[0]
+        );
+        std::fs::write(
+            layout.root().join(format!("projects/{id}.drawcanvas")),
+            json,
+        )
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let opened = run_event(
+            &app,
+            &session,
+            1,
+            EditorCommand::OpenDocument {
+                document_id: id.into(),
+            },
+        );
+        let BackendResult::Opened { document } = opened.result else {
+            panic!("open failed: {:?}", opened.result)
+        };
+        FolderFixture {
+            layout,
+            app,
+            session,
+            document,
+            files,
+        }
+    }
+
+    fn folder_edit(
+        fixture: &FolderFixture,
+        expected_files: Vec<String>,
+        index: usize,
+        action: FolderImageAction,
+    ) -> BackendResult {
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            2,
+            EditorCommand::EditFolderImage {
+                node: "f".into(),
+                expected_files,
+                index,
+                action,
+            },
+        )
+        .result
+    }
+
+    fn applied_document(result: BackendResult) -> DocumentView {
+        let BackendResult::GraphApplied {
+            document,
+            changed: true,
+            ..
+        } = result
+        else {
+            panic!("expected changed graph: {result:?}")
+        };
+        document
+    }
+
+    fn folder_references(document: &DocumentView) -> Vec<String> {
+        super::super::generation::reference_images(
+            &super::super::scene::Scene::from_document(document),
+            "g",
+        )
+        .into_iter()
+        .map(|reference| reference.file_name)
+        .collect()
+    }
+
+    #[test]
+    fn folder_reorder_updates_reference_order_and_roundtrips_history_and_storage() {
+        let fixture = folder_fixture();
+        let mut expected = fixture.files.clone();
+        expected.swap(0, 1);
+        let moved = applied_document(folder_edit(
+            &fixture,
+            fixture.files.clone(),
+            1,
+            FolderImageAction::Earlier,
+        ));
+        assert_eq!(moved.nodes[0].image_files, expected);
+        assert_eq!(moved.session.undo_depth, 1);
+        assert_eq!(
+            folder_references(&moved),
+            vec![
+                expected[0].clone(),
+                expected[1].clone(),
+                expected[3].clone()
+            ]
+        );
+        assert_eq!(moved.connections, fixture.document.connections);
+        assert_eq!(moved.nodes[0].subtitle, fixture.document.nodes[0].subtitle);
+        let undone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                3,
+                EditorCommand::MoveGraphHistory { redo: false },
+            )
+            .result,
+        );
+        assert_eq!(undone.nodes, fixture.document.nodes);
+        let redone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                4,
+                EditorCommand::MoveGraphHistory { redo: true },
+            )
+            .result,
+        );
+        assert_eq!(redone.nodes, moved.nodes);
+        let later = applied_document(folder_edit(&fixture, expected, 0, FolderImageAction::Later));
+        assert_eq!(later.nodes, fixture.document.nodes);
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            5,
+            EditorCommand::MoveGraphHistory { redo: false },
+        );
+        assert!(matches!(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                6,
+                EditorCommand::Save {
+                    x: 0.0,
+                    y: 0.0,
+                    zoom: 1.0
+                }
+            )
+            .result,
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            7,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        let reopened = run_event(
+            &fixture.app,
+            &fixture.session,
+            8,
+            EditorCommand::OpenDocument {
+                document_id: fixture.document.document_id,
+            },
+        );
+        let BackendResult::Opened { document } = reopened.result else {
+            panic!("reopen failed")
+        };
+        assert_eq!(document.nodes, moved.nodes);
+        assert_eq!(document.connections, moved.connections);
+        assert_eq!(document.session.undo_depth, 0);
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    #[test]
+    fn folder_removal_filters_duplicates_keeps_edges_and_media_and_can_be_empty() {
+        let fixture = folder_fixture();
+        let original = fixture
+            .app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: fixture.document.document_id.clone(),
+            })
+            .unwrap();
+        let removed = applied_document(folder_edit(
+            &fixture,
+            fixture.files.clone(),
+            0,
+            FolderImageAction::Remove,
+        ));
+        assert_eq!(
+            removed.nodes[0].image_files,
+            vec![fixture.files[1].clone(), fixture.files[3].clone()]
+        );
+        assert_eq!(removed.connections, fixture.document.connections);
+        assert_eq!(
+            removed.nodes[0].subtitle,
+            fixture.document.nodes[0].subtitle
+        );
+        // The still-connected image contributes the removed filename after the stored list.
+        assert_eq!(
+            folder_references(&removed),
+            vec![
+                fixture.files[1].clone(),
+                fixture.files[3].clone(),
+                fixture.files[0].clone()
+            ]
+        );
+        let snapshot = fixture
+            .app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: fixture.document.document_id.clone(),
+            })
+            .unwrap();
+        let mut expected_folder = original.document.nodes[0].clone();
+        expected_folder.image_file_names = Some(removed.nodes[0].image_files.clone());
+        assert_eq!(
+            snapshot.document.nodes[0], expected_folder,
+            "all other persisted fields must survive"
+        );
+        let one = applied_document(folder_edit(
+            &fixture,
+            removed.nodes[0].image_files.clone(),
+            0,
+            FolderImageAction::Remove,
+        ));
+        let empty = applied_document(folder_edit(
+            &fixture,
+            one.nodes[0].image_files.clone(),
+            0,
+            FolderImageAction::Remove,
+        ));
+        assert!(empty.nodes[0].image_files.is_empty());
+        assert_eq!(folder_references(&empty), vec![fixture.files[0].clone()]);
+        let undone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                3,
+                EditorCommand::MoveGraphHistory { redo: false },
+            )
+            .result,
+        );
+        assert_eq!(undone.nodes, one.nodes);
+        let redone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                4,
+                EditorCommand::MoveGraphHistory { redo: true },
+            )
+            .result,
+        );
+        assert_eq!(redone.nodes, empty.nodes);
+        assert!(matches!(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                5,
+                EditorCommand::Save {
+                    x: 0.0,
+                    y: 0.0,
+                    zoom: 1.0
+                }
+            )
+            .result,
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            6,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        let reopened = run_event(
+            &fixture.app,
+            &fixture.session,
+            7,
+            EditorCommand::OpenDocument {
+                document_id: fixture.document.document_id.clone(),
+            },
+        );
+        let BackendResult::Opened { document } = reopened.result else {
+            panic!("reopen failed")
+        };
+        assert_eq!(document.nodes, empty.nodes);
+        assert_eq!(document.connections, fixture.document.connections);
+        for file in &fixture.files {
+            assert_eq!(
+                std::fs::read(fixture.layout.root().join("library/images").join(file)).unwrap(),
+                b"\x89PNG\r\n\x1a\nfolder-test"
+            );
+        }
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    #[test]
+    fn folder_edit_rejects_stale_lists_and_invalid_targets_without_consuming_history() {
+        let fixture = folder_fixture();
+        for (index, action) in [
+            (0, FolderImageAction::Earlier),
+            (3, FolderImageAction::Later),
+        ] {
+            let result = folder_edit(&fixture, fixture.files.clone(), index, action);
+            let BackendResult::GraphApplied {
+                document,
+                changed: false,
+                ..
+            } = result
+            else {
+                panic!("boundary must be a no-op: {result:?}")
+            };
+            assert_eq!(document.session, fixture.document.session);
+        }
+        let epoch = session_guard(&fixture.session).epoch;
+        for (node, expected_files, index, command_epoch, code) in [
+            ("f", vec![], 0, epoch, "FOLDER_CHANGED"),
+            (
+                "f",
+                fixture.files.clone(),
+                usize::MAX,
+                epoch,
+                "INVALID_INPUT",
+            ),
+            ("g", fixture.files.clone(), 0, epoch, "INVALID_INPUT"),
+            ("missing", fixture.files.clone(), 0, epoch, "INVALID_INPUT"),
+            ("f", fixture.files.clone(), 0, epoch - 1, "STALE_SESSION"),
+        ] {
+            assert!(
+                matches!(execute(&fixture.app, &fixture.session, command_epoch, EditorCommand::EditFolderImage { node:node.into(), expected_files, index, action:FolderImageAction::Remove }),BackendResult::Failed {code:ref actual,..} if actual==code)
+            );
+            let snapshot = fixture
+                .app
+                .get_document_snapshot(GetDocumentSnapshotRequest {
+                    document_id: fixture.document.document_id.clone(),
+                })
+                .unwrap();
+            assert_eq!(
+                document_view(&snapshot.document, &snapshot.session),
+                fixture.document
+            );
+        }
+        // Existing missing references can still be removed; no new reference is introduced.
+        std::fs::remove_file(
+            fixture
+                .layout
+                .root()
+                .join("library/images")
+                .join(&fixture.files[3]),
+        )
+        .unwrap();
+        let removed = applied_document(folder_edit(
+            &fixture,
+            fixture.files.clone(),
+            3,
+            FolderImageAction::Remove,
+        ));
+        assert_eq!(removed.nodes[0].image_files, fixture.files[..3]);
+        assert_eq!(removed.session.undo_depth, 1);
+        assert!(
+            matches!(folder_edit(&fixture, fixture.files.clone(), 0, FolderImageAction::Later), BackendResult::Failed { ref code,.. } if code=="FOLDER_CHANGED")
+        );
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    fn folder_snapshot(fixture: &FolderFixture) -> DocumentView {
+        let snapshot = fixture
+            .app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: fixture.document.document_id.clone(),
+            })
+            .unwrap();
+        document_view(&snapshot.document, &snapshot.session)
+    }
+
+    fn import_folder(
+        fixture: &FolderFixture,
+        expected_files: Vec<String>,
+        sources: Vec<std::path::PathBuf>,
+    ) -> BackendResult {
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            20,
+            EditorCommand::ImportFolderImages {
+                node: "f".into(),
+                expected_files,
+                sources,
+            },
+        )
+        .result
+    }
+
+    #[test]
+    fn folder_batch_import_appends_in_order_deduplicates_and_roundtrips_one_history_step() {
+        let fixture = folder_fixture();
+        let first = fixture.layout.root().join("first image.png");
+        let second = fixture.layout.root().join("第二张.JPEG");
+        let bytes = [
+            b"\x89PNG\r\n\x1a\nfirst".as_slice(),
+            b"\xff\xd8\xffsecond".as_slice(),
+        ];
+        std::fs::write(&first, bytes[0]).unwrap();
+        std::fs::write(&second, bytes[1]).unwrap();
+        let original = fixture
+            .app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: fixture.document.document_id.clone(),
+            })
+            .unwrap();
+        let imported = applied_document(import_folder(
+            &fixture,
+            fixture.files.clone(),
+            vec![first.clone(), second.clone()],
+        ));
+        let files = &imported.nodes[0].image_files;
+        assert_eq!(files.len(), 5);
+        assert_eq!(
+            files[..3],
+            [
+                fixture.files[0].clone(),
+                fixture.files[1].clone(),
+                fixture.files[3].clone()
+            ]
+        );
+        assert_ne!(files[3], files[4]);
+        assert_eq!(imported.nodes.len(), fixture.document.nodes.len());
+        assert_eq!(imported.connections, fixture.document.connections);
+        assert_eq!(imported.session.undo_depth, 1);
+        assert_eq!(folder_references(&imported), *files);
+        let snapshot = fixture
+            .app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: fixture.document.document_id.clone(),
+            })
+            .unwrap();
+        let mut expected_folder = original.document.nodes[0].clone();
+        expected_folder.image_file_names = Some(files.clone());
+        assert_eq!(snapshot.document.nodes[0], expected_folder);
+        assert_eq!(
+            imported.nodes[0].subtitle,
+            fixture.document.nodes[0].subtitle
+        );
+        for (file, expected) in files[3..].iter().zip(bytes) {
+            assert_eq!(
+                std::fs::read(fixture.layout.root().join("library/images").join(file)).unwrap(),
+                expected
+            );
+        }
+        let undone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                21,
+                EditorCommand::MoveGraphHistory { redo: false },
+            )
+            .result,
+        );
+        assert_eq!(undone.nodes, fixture.document.nodes);
+        assert_eq!(undone.connections, fixture.document.connections);
+        let redone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                22,
+                EditorCommand::MoveGraphHistory { redo: true },
+            )
+            .result,
+        );
+        assert_eq!(redone.nodes, imported.nodes);
+        assert!(matches!(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                23,
+                EditorCommand::Save {
+                    x: 0.0,
+                    y: 0.0,
+                    zoom: 1.0
+                }
+            )
+            .result,
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            24,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        let reopened = run_event(
+            &fixture.app,
+            &fixture.session,
+            25,
+            EditorCommand::OpenDocument {
+                document_id: fixture.document.document_id.clone(),
+            },
+        );
+        let BackendResult::Opened { document } = reopened.result else {
+            panic!("reopen failed")
+        };
+        assert_eq!(document.nodes, imported.nodes);
+        assert_eq!(document.session.undo_depth, 0);
+        assert_eq!(std::fs::read(first).unwrap(), bytes[0]);
+        assert_eq!(std::fs::read(second).unwrap(), bytes[1]);
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    #[test]
+    fn folder_batch_import_caps_the_list_at_fifty_and_full_folder_rejects_before_media_writes() {
+        let fixture = folder_fixture();
+        let files: Vec<_> = (0..49)
+            .map(|i| format!("{i:08x}-0000-4000-8000-000000000000.png"))
+            .collect();
+        for file in &files {
+            std::fs::write(
+                fixture.layout.root().join("library/images").join(file),
+                b"\x89PNG\r\n\x1a\nexisting",
+            )
+            .unwrap();
+        }
+        let before = applied_document(graph(
+            &fixture.app,
+            &fixture.session,
+            GraphOperation::UpdateNode {
+                node_id: "f".into(),
+                patch: NodePatch {
+                    image_file_names: Patch::Set(files.clone()),
+                    ..NodePatch::default()
+                },
+            },
+        ));
+        let source = fixture.layout.root().join("one.png");
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\nbatch").unwrap();
+        let count = || {
+            std::fs::read_dir(fixture.layout.root().join("library/images"))
+                .unwrap()
+                .count()
+        };
+        let media_before = count();
+        let imported = applied_document(import_folder(
+            &fixture,
+            files.clone(),
+            vec![source.clone(), source.clone()],
+        ));
+        assert_eq!(imported.nodes[0].image_files.len(), 50);
+        assert_eq!(imported.nodes[0].image_files[..49], files);
+        assert_eq!(
+            count(),
+            media_before + 2,
+            "main imports the batch before capping the folder list"
+        );
+        assert_eq!(imported.session.undo_depth, before.session.undo_depth + 1);
+        assert!(
+            matches!(import_folder(&fixture,imported.nodes[0].image_files.clone(),vec![source]),BackendResult::Failed {ref code,..} if code=="INVALID_INPUT")
+        );
+        assert_eq!(folder_snapshot(&fixture), imported);
+        assert_eq!(count(), media_before + 2);
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    #[test]
+    fn folder_batch_import_rejects_bad_inputs_and_keeps_graph_atomic_on_partial_media_failure() {
+        let fixture = folder_fixture();
+        let good = fixture.layout.root().join("good.webp");
+        // A PNG named webp must fail the core's extension/magic check.
+        std::fs::write(&good, b"\x89PNG\r\n\x1a\nwrong-extension").unwrap();
+        let valid = fixture.layout.root().join("good.png");
+        std::fs::write(&valid, b"\x89PNG\r\n\x1a\nvalid").unwrap();
+        let invalid = fixture.layout.root().join("invalid.png");
+        std::fs::write(&invalid, b"invalid-image").unwrap();
+        let count = || {
+            std::fs::read_dir(fixture.layout.root().join("library/images"))
+                .unwrap()
+                .count()
+        };
+        let media_before = count();
+        let epoch = session_guard(&fixture.session).epoch;
+        for (node, expected_files, sources, command_epoch, code) in [
+            ("f", fixture.files.clone(), vec![], epoch, "INVALID_INPUT"),
+            (
+                "f",
+                fixture.files.clone(),
+                vec![valid.clone(); 51],
+                epoch,
+                "INVALID_INPUT",
+            ),
+            (
+                "f",
+                fixture.files.clone(),
+                vec![valid.with_extension("mp4")],
+                epoch,
+                "INVALID_FILE",
+            ),
+            ("f", vec![], vec![valid.clone()], epoch, "FOLDER_CHANGED"),
+            (
+                "g",
+                fixture.files.clone(),
+                vec![valid.clone()],
+                epoch,
+                "INVALID_INPUT",
+            ),
+            (
+                "missing",
+                fixture.files.clone(),
+                vec![valid.clone()],
+                epoch,
+                "INVALID_INPUT",
+            ),
+            (
+                "f",
+                fixture.files.clone(),
+                vec![valid.clone()],
+                epoch - 1,
+                "STALE_SESSION",
+            ),
+            (
+                "f",
+                fixture.files.clone(),
+                vec![good],
+                epoch,
+                "INVALID_FILE",
+            ),
+            (
+                "f",
+                fixture.files.clone(),
+                vec![valid.with_file_name("absent.png")],
+                epoch,
+                "NOT_FOUND",
+            ),
+        ] {
+            let result = execute(
+                &fixture.app,
+                &fixture.session,
+                command_epoch,
+                EditorCommand::ImportFolderImages {
+                    node: node.into(),
+                    expected_files,
+                    sources,
+                },
+            );
+            assert!(
+                matches!(result,BackendResult::Failed {code:ref actual,..} if actual==code),
+                "{result:?}"
+            );
+            assert_eq!(folder_snapshot(&fixture), fixture.document);
+            assert_eq!(count(), media_before);
+        }
+        let failed = import_folder(
+            &fixture,
+            fixture.files.clone(),
+            vec![valid.clone(), invalid],
+        );
+        assert!(
+            matches!(failed,BackendResult::Failed {ref code,ref message} if code=="INVALID_FILE" && message.contains("已导入的媒体保留"))
+        );
+        assert_eq!(folder_snapshot(&fixture), fixture.document);
+        assert_eq!(
+            count(),
+            media_before + 1,
+            "published media must not be unsafely deleted on failure"
+        );
+        let retry = applied_document(import_folder(&fixture, fixture.files.clone(), vec![valid]));
+        assert_eq!(retry.session.undo_depth, 1);
+        assert_eq!(retry.nodes[0].image_files.len(), 4);
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    fn import_into_image(
+        fixture: &FolderFixture,
+        expected_file: Option<String>,
+        sources: Vec<std::path::PathBuf>,
+    ) -> BackendResult {
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            30,
+            EditorCommand::ImportImageNode {
+                node: "i".into(),
+                expected_file,
+                sources,
+            },
+        )
+        .result
+    }
+
+    #[test]
+    fn image_node_import_keeps_identity_edges_and_source_bytes_and_saves_the_whole_batch() {
+        let fixture = folder_fixture();
+        let first = fixture
+            .layout
+            .root()
+            .join(format!("{}.png", "x".repeat(201)));
+        let second = fixture.layout.root().join("第二张.JPEG");
+        let bytes = [
+            b"\x89PNG\r\n\x1a\nfirst".as_slice(),
+            b"\xff\xd8\xffsecond".as_slice(),
+        ];
+        std::fs::write(&first, bytes[0]).unwrap();
+        std::fs::write(&second, bytes[1]).unwrap();
+        let epoch = session_guard(&fixture.session).epoch;
+        let imported = applied_document(import_into_image(
+            &fixture,
+            Some(fixture.files[0].clone()),
+            vec![first.clone(), second.clone()],
+        ));
+        assert_eq!(imported.nodes.len(), 4);
+        assert_eq!(imported.connections, fixture.document.connections);
+        assert_eq!(imported.nodes[..2], fixture.document.nodes[..2]);
+        assert_eq!(imported.nodes[2].id, "i");
+        assert_eq!(imported.nodes[2].title, "x".repeat(200));
+        assert_eq!(imported.nodes[2].subtitle.as_deref(), Some("本地参考图"));
+        assert_eq!(imported.nodes[3].title, "第二张");
+        assert!(imported.nodes[3].id.starts_with("image-"));
+        assert_eq!(
+            (imported.nodes[3].rect.x, imported.nodes[3].rect.y),
+            (10.0, 830.0)
+        );
+        assert_eq!(imported.nodes[3].color.as_deref(), Some("#23c8ff"));
+        assert_eq!(imported.session.undo_depth, 1);
+        assert_eq!(session_guard(&fixture.session).epoch, epoch);
+        let new_files: Vec<_> = imported.nodes[2..]
+            .iter()
+            .map(|node| node.image_file.clone().unwrap())
+            .collect();
+        assert_ne!(new_files[0], fixture.files[0]);
+        assert_ne!(new_files[0], new_files[1]);
+        for (file, expected) in new_files.iter().zip(bytes) {
+            assert_eq!(
+                std::fs::read(fixture.layout.root().join("library/images").join(file)).unwrap(),
+                expected
+            );
+        }
+        let undone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                31,
+                EditorCommand::MoveGraphHistory { redo: false },
+            )
+            .result,
+        );
+        assert_eq!(undone.nodes, fixture.document.nodes);
+        assert_eq!(undone.connections, fixture.document.connections);
+        let redone = applied_document(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                32,
+                EditorCommand::MoveGraphHistory { redo: true },
+            )
+            .result,
+        );
+        assert_eq!(redone.nodes, imported.nodes);
+        assert!(matches!(
+            run_event(
+                &fixture.app,
+                &fixture.session,
+                33,
+                EditorCommand::Save {
+                    x: 0.0,
+                    y: 0.0,
+                    zoom: 1.0
+                }
+            )
+            .result,
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        run_event(
+            &fixture.app,
+            &fixture.session,
+            34,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        let opened = run_event(
+            &fixture.app,
+            &fixture.session,
+            35,
+            EditorCommand::OpenDocument {
+                document_id: fixture.document.document_id.clone(),
+            },
+        );
+        let BackendResult::Opened { document } = opened.result else {
+            panic!("reopen failed")
+        };
+        assert_eq!(document.nodes, imported.nodes);
+        assert_eq!(document.session.undo_depth, 0);
+        assert_eq!(std::fs::read(first).unwrap(), bytes[0]);
+        assert_eq!(std::fs::read(second).unwrap(), bytes[1]);
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    #[test]
+    fn image_node_import_rejects_stale_target_and_busy_or_changed_documents_before_writing_media() {
+        let fixture = folder_fixture();
+        let source = fixture.layout.root().join("source.png");
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\nvalid").unwrap();
+        let invalid = fixture.layout.root().join("invalid.png");
+        std::fs::write(&invalid, b"invalid").unwrap();
+        let count = || {
+            std::fs::read_dir(fixture.layout.root().join("library/images"))
+                .unwrap()
+                .count()
+        };
+        let initial_count = count();
+        let epoch = session_guard(&fixture.session).epoch;
+        for (node, expected_file, sources, command_epoch, code) in [
+            (
+                "i",
+                Some(fixture.files[0].clone()),
+                vec![],
+                epoch,
+                "INVALID_INPUT",
+            ),
+            (
+                "i",
+                Some(fixture.files[0].clone()),
+                vec![source.clone(); 51],
+                epoch,
+                "INVALID_INPUT",
+            ),
+            ("f", None, vec![source.clone()], epoch, "INVALID_INPUT"),
+            (
+                "missing",
+                None,
+                vec![source.clone()],
+                epoch,
+                "INVALID_INPUT",
+            ),
+            ("i", None, vec![source.clone()], epoch, "IMAGE_CHANGED"),
+            (
+                "i",
+                Some(fixture.files[0].clone()),
+                vec![source.with_extension("mp4")],
+                epoch,
+                "INVALID_FILE",
+            ),
+            (
+                "i",
+                Some(fixture.files[0].clone()),
+                vec![source.clone()],
+                epoch - 1,
+                "STALE_SESSION",
+            ),
+        ] {
+            assert!(
+                matches!(execute(&fixture.app,&fixture.session,command_epoch,EditorCommand::ImportImageNode {node:node.into(),expected_file,sources}),BackendResult::Failed {code:ref actual,..} if actual==code)
+            );
+            assert_eq!(folder_snapshot(&fixture), fixture.document);
+            assert_eq!(count(), initial_count);
+        }
+        let partial = import_into_image(
+            &fixture,
+            Some(fixture.files[0].clone()),
+            vec![source.clone(), invalid],
+        );
+        assert!(
+            matches!(partial,BackendResult::Failed {ref message,..} if message.contains("图片节点未更改") && message.contains("已导入的媒体保留"))
+        );
+        assert_eq!(folder_snapshot(&fixture), fixture.document);
+        assert_eq!(count(), initial_count + 1);
+        let busy = applied_document(graph(
+            &fixture.app,
+            &fixture.session,
+            GraphOperation::UpdateNode {
+                node_id: "i".into(),
+                patch: NodePatch {
+                    generation_status: Patch::Set(CanvasGenerationStatus::Queued),
+                    ..NodePatch::default()
+                },
+            },
+        ));
+        assert!(
+            matches!(import_into_image(&fixture,Some(fixture.files[0].clone()),vec![source.clone()]),BackendResult::Failed {ref code,..} if code=="INVALID_INPUT")
+        );
+        assert_eq!(folder_snapshot(&fixture), busy);
+        assert_eq!(count(), initial_count + 1);
+        graph(
+            &fixture.app,
+            &fixture.session,
+            GraphOperation::UpdateNode {
+                node_id: "i".into(),
+                patch: NodePatch {
+                    generation_status: Patch::Clear,
+                    ..NodePatch::default()
+                },
+            },
+        );
+        let imported = applied_document(import_into_image(
+            &fixture,
+            Some(fixture.files[0].clone()),
+            vec![source.clone()],
+        ));
+        let external = fixture
+            .app
+            .apply_graph_operation(ApplyGraphOperationRequest {
+                document_id: fixture.document.document_id.clone(),
+                expected_revision: current(&fixture.session).unwrap().1,
+                operation: GraphOperation::UpdateNode {
+                    node_id: "i".into(),
+                    patch: NodePatch {
+                        subtitle: Patch::Set("changed outside worker".into()),
+                        ..NodePatch::default()
+                    },
+                },
+            })
+            .unwrap();
+        let media_before = count();
+        assert!(
+            matches!(import_into_image(&fixture,imported.nodes[2].image_file.clone(),vec![source]),BackendResult::Failed {ref code,..} if code=="STORAGE_CONFLICT")
+        );
+        assert_eq!(count(), media_before);
+        assert_eq!(
+            folder_snapshot(&fixture),
+            document_view(&external.document, &external.session)
+        );
+        let _ = std::fs::remove_dir_all(fixture.layout.root());
+    }
+
+    #[test]
+    fn local_image_titles_use_basenames_and_a_unicode_safe_utf16_budget() {
+        assert_eq!(
+            local_image_title(std::path::Path::new("/source/  图片 .JPEG")),
+            "图片"
+        );
+        assert_eq!(
+            local_image_title(std::path::Path::new("/source/   .png")),
+            "本地图片"
+        );
+        assert_eq!(
+            local_image_title(std::path::Path::new(&format!(
+                "/source/{}😀.png",
+                "x".repeat(199)
+            ))),
+            "x".repeat(199)
+        );
+        assert_eq!(
+            local_image_title(std::path::Path::new(&format!(
+                "/source/{}.png",
+                "😀".repeat(101)
+            ))),
+            "😀".repeat(100)
+        );
+    }
+
+    #[test]
+    fn clipboard_worker_keeps_a_detached_snapshot_rejects_stale_markers_and_clears_on_reopen() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        run_event(&app, &session, 1, EditorCommand::NewDocument { name: None });
+        let added = run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::AddNode {
+                node_type: "note".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+        );
+        let BackendResult::GraphApplied {
+            document, affected, ..
+        } = added.result
+        else {
+            panic!("add failed")
+        };
+        let id = document.document_id;
+        let node = affected[0].clone();
+        run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::UpdateNodeText {
+                node: node.clone(),
+                text: "COPY SNAPSHOT\n你好".into(),
+            },
+        );
+        let copied = run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::CopyNodes {
+                nodes: vec![node.clone()],
+            },
+        );
+        let BackendResult::GraphCopied { marker, count } = copied.result else {
+            panic!("copy failed")
+        };
+        assert_eq!(count, 1);
+        let epoch = session_guard(&session).epoch;
+        run_event(
+            &app,
+            &session,
+            5,
+            EditorCommand::UpdateNodeText {
+                node: node.clone(),
+                text: "LATER".into(),
+            },
+        );
+        let before = session_guard(&session).revision;
+        assert!(
+            matches!(execute(&app,&session,epoch.saturating_sub(1),EditorCommand::PasteNodes {marker:marker.clone(),at:Point::ZERO}),BackendResult::Failed {ref code,..} if code=="STALE_SESSION")
+        );
+        let wrong = run_event(
+            &app,
+            &session,
+            6,
+            EditorCommand::PasteNodes {
+                marker: "other".into(),
+                at: Point::ZERO,
+            },
+        );
+        assert!(
+            matches!(wrong.result,BackendResult::Failed {ref code,..} if code=="CLIPBOARD_CHANGED")
+        );
+        assert_eq!(session_guard(&session).revision, before);
+        let pasted = run_event(
+            &app,
+            &session,
+            7,
+            EditorCommand::PasteNodes {
+                marker: marker.clone(),
+                at: Point::new(800.0, 600.0),
+            },
+        );
+        let BackendResult::GraphApplied {
+            document,
+            affected,
+            changed,
+        } = pasted.result
+        else {
+            panic!("paste failed")
+        };
+        assert!(changed);
+        assert_eq!(document.nodes.len(), 2);
+        assert_ne!(affected[0], node);
+        assert_eq!(
+            document.nodes[1].text.as_deref(),
+            Some("COPY SNAPSHOT\n你好")
+        );
+        assert_eq!(document.nodes[0].text.as_deref(), Some("LATER"));
+        assert_eq!(session_guard(&session).epoch, epoch);
+        run_event(
+            &app,
+            &session,
+            8,
+            EditorCommand::MoveGraphHistory { redo: false },
+        );
+        let redone = run_event(
+            &app,
+            &session,
+            9,
+            EditorCommand::MoveGraphHistory { redo: true },
+        );
+        let BackendResult::GraphApplied {
+            document: restored, ..
+        } = redone.result
+        else {
+            panic!("redo failed")
+        };
+        assert_eq!(restored.nodes, document.nodes);
+        run_event(
+            &app,
+            &session,
+            10,
+            EditorCommand::Save {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+        );
+        run_event(
+            &app,
+            &session,
+            11,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        assert!(session_guard(&session).clipboard.is_none());
+        run_event(
+            &app,
+            &session,
+            12,
+            EditorCommand::OpenDocument { document_id: id },
+        );
+        assert!(session_guard(&session).clipboard.is_none());
+        let old = run_event(
+            &app,
+            &session,
+            13,
+            EditorCommand::PasteNodes {
+                marker,
+                at: Point::ZERO,
+            },
+        );
+        assert!(
+            matches!(old.result,BackendResult::Failed {ref code,..} if code=="CLIPBOARD_CHANGED")
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn graph_history_worker_keeps_epoch_and_text_identity_then_saves_and_reopens() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        run_event(
+            &app,
+            &session,
+            1,
+            EditorCommand::NewDocument {
+                name: Some("history worker".into()),
+            },
+        );
+        let added = run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::AddNode {
+                node_type: "note".into(),
+                x: 12.0,
+                y: 24.0,
+            },
+        );
+        let BackendResult::GraphApplied {
+            document, affected, ..
+        } = added.result
+        else {
+            panic!("add failed");
+        };
+        let id = document.document_id.clone();
+        let node = affected[0].clone();
+        let original = document.nodes[0].text.clone();
+        let epoch = session_guard(&session).epoch;
+        run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::UpdateNodeText {
+                node: node.clone(),
+                text: "history edited\n你好".into(),
+            },
+        );
+        assert!(
+            matches!(execute(&app, &session, epoch.saturating_sub(1), EditorCommand::MoveGraphHistory { redo: false }), BackendResult::Failed { ref code, .. } if code == "STALE_SESSION")
+        );
+        let undo = run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::MoveGraphHistory { redo: false },
+        );
+        assert_eq!(undo.resulting_epoch, None);
+        let BackendResult::GraphApplied {
+            document, changed, ..
+        } = undo.result
+        else {
+            panic!("undo failed");
+        };
+        assert!(changed);
+        assert_eq!(document.nodes[0].id, node);
+        assert_eq!(document.nodes[0].text, original);
+        assert_eq!(document.session.redo_depth, 1);
+        let redo = run_event(
+            &app,
+            &session,
+            5,
+            EditorCommand::MoveGraphHistory { redo: true },
+        );
+        let BackendResult::GraphApplied { document, .. } = redo.result else {
+            panic!("redo failed");
+        };
+        assert_eq!(
+            document.nodes[0].text.as_deref(),
+            Some("history edited\n你好")
+        );
+        assert_eq!(session_guard(&session).epoch, epoch);
+        let saved = run_event(
+            &app,
+            &session,
+            6,
+            EditorCommand::Save {
+                x: document.persisted_viewport.0,
+                y: document.persisted_viewport.1,
+                zoom: document.persisted_viewport.2,
+            },
+        );
+        assert!(matches!(
+            saved.result,
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        run_event(
+            &app,
+            &session,
+            7,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        let reopened = run_event(
+            &app,
+            &session,
+            8,
+            EditorCommand::OpenDocument { document_id: id },
+        );
+        let BackendResult::Opened { document } = reopened.result else {
+            panic!("reopen failed");
+        };
+        assert_eq!(document.nodes[0].id, node);
+        assert_eq!(
+            document.nodes[0].text.as_deref(),
+            Some("history edited\n你好")
+        );
+        assert_eq!(
+            (document.session.undo_depth, document.session.redo_depth),
+            (0, 0)
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn duplicate_file_candidate_release_and_adoption_preserve_the_current_dirty_session() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let source = layout.root().join("original.drawcanvas");
+        let second = layout.root().join("same-id.json");
+        let original = br#"{"version":1,"id":"77777777-7777-4777-8777-777777777777","name":"same project","nodes":[],"connections":[],"viewport":{"x":0,"y":0,"zoom":1},"updatedAt":"2026-01-01T00:00:00.000Z"}"#;
+        std::fs::write(&source, original).unwrap();
+        std::fs::write(&second, original).unwrap();
+        let prepare = |id, path: &std::path::Path| EditorCommand::PrepareDocument {
+            intent_id: id,
+            source: PrepareSource::Import {
+                source: path.to_path_buf(),
+            },
+        };
+        let first = run_event(&app, &session, 1, prepare(1, &source));
+        let BackendResult::CandidatePrepared { candidate_id, .. } = first.result else {
+            panic!("expected candidate");
+        };
+        let id = candidate_id;
+        run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::AdoptCandidate {
+                intent_id: 1,
+                candidate_id: id.clone(),
+            },
+        );
+        run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::AddNode {
+                node_type: "note".into(),
+                x: 12.0,
+                y: 24.0,
+            },
+        );
+        let before = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        let epoch = session_guard(&session).epoch;
+        let prepared = run_event(&app, &session, 4, prepare(2, &second));
+        assert!(
+            matches!(prepared.result, BackendResult::CandidatePrepared { ref candidate_id, .. } if candidate_id == &id)
+        );
+        assert!(!session_guard(&session).candidates[&id].owns_session);
+        assert!(
+            matches!(run_event(&app, &session, 5, EditorCommand::AdoptCandidate { intent_id: 99, candidate_id: id.clone() }).result,
+            BackendResult::Failed { ref code, .. } if code == "STALE_SESSION")
+        );
+        assert!(matches!(
+            run_event(
+                &app,
+                &session,
+                6,
+                EditorCommand::ReleaseCandidate {
+                    intent_id: 2,
+                    candidate_id: id.clone()
+                }
+            )
+            .result,
+            BackendResult::CandidateReleased { .. }
+        ));
+        assert_eq!(session_guard(&session).epoch, epoch);
+        assert_eq!(
+            session_guard(&session).external_sources[&id].path,
+            source.to_str().unwrap()
+        );
+        assert_eq!(
+            app.get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone()
+            })
+            .unwrap()
+            .session
+            .revision,
+            before.session.revision
+        );
+        run_event(&app, &session, 7, prepare(3, &second));
+        let reused = run_event(
+            &app,
+            &session,
+            8,
+            EditorCommand::AdoptCandidate {
+                intent_id: 3,
+                candidate_id: id.clone(),
+            },
+        );
+        assert!(
+            matches!(&reused.result, BackendResult::CurrentDocumentReused { intent_id: 3, document_id } if document_id == &id)
+        );
+        assert!(reused.resulting_epoch.is_none());
+        let mut flow = crate::editor::flow::EditorFlow::default();
+        flow.note_opened(epoch, id.clone());
+        flow.note_submitted(8);
+        assert_eq!(
+            flow.route_event(&reused),
+            crate::editor::flow::EventRoute::Current
+        );
+        assert_eq!(flow.session_epoch(), epoch);
+        let after = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone(),
+            })
+            .unwrap();
+        assert_eq!(after.session.revision, before.session.revision);
+        assert_eq!(after.document.nodes.len(), 1);
+        assert!(after.session.needs_save);
+        assert_eq!(current(&session).unwrap().1, before.session.revision);
+        assert_eq!(session_guard(&session).epoch, epoch);
+        assert!(session_guard(&session).candidates.is_empty());
+        assert_eq!(
+            session_guard(&session).external_sources[&id].path,
+            second.to_str().unwrap()
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read(&second).unwrap(), original);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn duplicate_file_from_another_canvas_reuses_an_owned_candidate_and_safe_transition() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let source = layout.root().join("source.drawcanvas");
+        std::fs::write(&source, br#"{"version":1,"id":"77777777-7777-4777-8777-777777777777","name":"existing file","nodes":[],"connections":[],"viewport":{"x":0,"y":0,"zoom":1},"updatedAt":"2026-01-01T00:00:00.000Z"}"#).unwrap();
+        let prepare = |intent_id| EditorCommand::PrepareDocument {
+            intent_id,
+            source: PrepareSource::Import {
+                source: source.clone(),
+            },
+        };
+        let first = run_event(&app, &session, 1, prepare(1));
+        let BackendResult::CandidatePrepared {
+            candidate_id: id, ..
+        } = first.result
+        else {
+            panic!("expected candidate");
+        };
+        run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::AdoptCandidate {
+                intent_id: 1,
+                candidate_id: id.clone(),
+            },
+        );
+        run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::NewDocument {
+                name: Some("other canvas".into()),
+            },
+        );
+        let other = current(&session).unwrap().0;
+        let epoch = session_guard(&session).epoch;
+        run_event(&app, &session, 5, prepare(2));
+        assert!(session_guard(&session).candidates[&id].owns_session);
+        run_event(
+            &app,
+            &session,
+            6,
+            EditorCommand::ReleaseCandidate {
+                intent_id: 2,
+                candidate_id: id.clone(),
+            },
+        );
+        assert_eq!(current(&session).unwrap().0, other);
+        assert_eq!(session_guard(&session).epoch, epoch);
+        assert!(
+            app.get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: id.clone()
+            })
+            .is_err()
+        );
+        run_event(&app, &session, 7, prepare(3));
+        run_event(
+            &app,
+            &session,
+            8,
+            EditorCommand::Close {
+                discard_changes: true,
+                intent_id: Some(3),
+            },
+        );
+        let adopted = run_event(
+            &app,
+            &session,
+            9,
+            EditorCommand::AdoptCandidate {
+                intent_id: 3,
+                candidate_id: id.clone(),
+            },
+        );
+        assert!(
+            matches!(adopted.result, BackendResult::Opened { ref document } if document.document_id == id)
+        );
+        assert_eq!(
+            app.list_documents(ListDocumentsRequest { limit: 100 })
+                .unwrap()
+                .readable_count,
+            1
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn external_recent_worker_attaches_only_after_adoption_and_tracks_successful_exports() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let source = layout.root().join("source.drawcanvas");
+        let original = br#"{"version":1,"id":"77777777-7777-4777-8777-777777777777","name":"external worker","nodes":[],"connections":[],"viewport":{"x":0,"y":0,"zoom":1},"updatedAt":"2026-01-01T00:00:00.000Z"}"#;
+        std::fs::write(&source, original).unwrap();
+        let prepared = run_event(
+            &app,
+            &session,
+            1,
+            EditorCommand::PrepareDocument {
+                intent_id: 19,
+                source: PrepareSource::Import {
+                    source: source.clone(),
+                },
+            },
+        );
+        let BackendResult::CandidatePrepared { candidate_id, .. } = prepared.result else {
+            panic!("expected import candidate");
+        };
+        assert!(session_guard(&session).external_sources.is_empty());
+        assert!(!layout.root().join("projects/recent-access.json").exists());
+        assert!(matches!(
+            run_event(
+                &app,
+                &session,
+                2,
+                EditorCommand::AdoptCandidate {
+                    intent_id: 19,
+                    candidate_id: candidate_id.clone()
+                }
+            )
+            .result,
+            BackendResult::Opened { .. }
+        ));
+        assert_eq!(
+            session_guard(&session).external_sources[&candidate_id].source_document_id,
+            "77777777-7777-4777-8777-777777777777"
+        );
+        assert!(matches!(
+            execute(
+                &app,
+                &session,
+                u64::MAX,
+                EditorCommand::RecordDocumentAccess {
+                    document_id: candidate_id.clone(),
+                    opened: true
+                }
+            ),
+            BackendResult::DocumentAccessRecorded {
+                durability: DurabilityView::Synced,
+                ..
+            }
+        ));
+        let listed = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        assert_eq!(listed.documents[0].location, RecentProjectLocation::File);
+        let target = layout.root().with_extension("drawcanvas");
+        assert!(matches!(
+            run_event(
+                &app,
+                &session,
+                3,
+                EditorCommand::ExportDocument {
+                    target: target.clone()
+                }
+            )
+            .result,
+            BackendResult::DocumentExported {
+                durability: DurabilityView::Synced
+            }
+        ));
+        let exported = std::fs::read(&target).unwrap();
+        assert_eq!(
+            session_guard(&session).external_sources[&candidate_id].source_document_id,
+            candidate_id
+        );
+        assert!(matches!(
+            execute(
+                &app,
+                &session,
+                u64::MAX,
+                EditorCommand::RecordDocumentAccess {
+                    document_id: candidate_id.clone(),
+                    opened: false
+                }
+            ),
+            BackendResult::DocumentAccessRecorded {
+                durability: DurabilityView::Synced,
+                ..
+            }
+        ));
+        let listed = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        let project = &listed.documents[0];
+        let removed = run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::DeleteDocument {
+                document_id: candidate_id.clone(),
+                file_sha256: project.file_sha256.clone(),
+                external_sha256: project.external_sha256.clone(),
+                expected_revision: Some(current(&session).unwrap().1.value()),
+                confirm_absence: false,
+            },
+        );
+        assert!(matches!(
+            removed.result,
+            BackendResult::DocumentDeleted {
+                session_closed: true,
+                durability: DurabilityView::Synced,
+                ..
+            }
+        ));
+        assert!(current(&session).is_none());
+        assert!(
+            !session_guard(&session)
+                .external_sources
+                .contains_key(&candidate_id)
+        );
+        assert_eq!(std::fs::read(source).unwrap(), original);
+        assert_eq!(std::fs::read(&target).unwrap(), exported);
+        assert!(
+            app.list_documents(ListDocumentsRequest { limit: 100 })
+                .unwrap()
+                .documents
+                .is_empty()
+        );
+        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn recent_access_worker_records_only_adopted_targets_without_touching_sessions() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let prepared = run_event(
+            &app,
+            &session,
+            1,
+            EditorCommand::PrepareDocument {
+                intent_id: 11,
+                source: PrepareSource::New { name: None },
+            },
+        );
+        let BackendResult::CandidatePrepared { candidate_id, .. } = prepared.result else {
+            panic!("expected candidate");
+        };
+        let index = layout.root().join("projects/recent-access.json");
+        assert!(!index.exists(), "preparing alone is not a user access");
+        let command = EditorCommand::RecordDocumentAccess {
+            document_id: candidate_id.clone(),
+            opened: true,
+        };
+        assert!(!needs_document(&command));
+        assert!(
+            matches!(execute(&app, &session, u64::MAX, command.clone()), BackendResult::Failed { ref code, .. } if code == "STORAGE_CONFLICT")
+        );
+        assert!(!index.exists());
+        assert!(matches!(
+            run_event(
+                &app,
+                &session,
+                2,
+                EditorCommand::AdoptCandidate {
+                    intent_id: 11,
+                    candidate_id: candidate_id.clone()
+                }
+            )
+            .result,
+            BackendResult::Opened { .. }
+        ));
+        let current_before = current(&session);
+        let snapshot_before = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: candidate_id.clone(),
+            })
+            .unwrap();
+        // Explicit root-scoped metadata may finish across a session epoch change.
+        assert!(matches!(
+            execute(&app, &session, u64::MAX, command),
+            BackendResult::DocumentAccessRecorded {
+                durability: DurabilityView::Synced,
+                ..
+            }
+        ));
+        assert_eq!(current(&session), current_before);
+        let snapshot_after = app
+            .get_document_snapshot(GetDocumentSnapshotRequest {
+                document_id: candidate_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            document_view(&snapshot_before.document, &snapshot_before.session),
+            document_view(&snapshot_after.document, &snapshot_after.session)
+        );
+        assert!(matches!(
+            save(&app, &session, 0.0, 0.0, 1.0),
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        let saved_current = current(&session);
+        std::fs::write(&index, b"broken metadata").unwrap();
+        let listed = execute(&app, &session, u64::MAX, EditorCommand::ListDocuments);
+        let BackendResult::DocumentsListed { listing } = listed else {
+            panic!("expected listing");
+        };
+        assert_eq!(listing.projects.len(), 1);
+        assert!(listing.access_warning.is_some());
+        let missing = execute(
+            &app,
+            &session,
+            u64::MAX,
+            EditorCommand::RecordDocumentAccess {
+                document_id: "00000000-0000-4000-8000-000000000001".into(),
+                opened: true,
+            },
+        );
+        assert!(matches!(missing, BackendResult::Failed { ref code, .. } if code == "NOT_FOUND"));
+        assert_eq!(std::fs::read(index).unwrap(), b"broken metadata");
+        assert_eq!(current(&session), saved_current);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn deletion_worker_preserves_other_documents_rejects_stale_and_retires_only_current() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let opened = run_event(
+            &app,
+            &session,
+            1,
+            EditorCommand::NewDocument {
+                name: Some("当前项目".into()),
+            },
+        );
+        let BackendResult::Opened { document } = opened.result else {
+            panic!("expected opened");
+        };
+        let active_id = document.document_id;
+        assert!(matches!(
+            save(&app, &session, 0.0, 0.0, 1.0),
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        let other = app
+            .create_document(CreateDocumentRequest {
+                name: Some("其他项目".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: other.document_id.clone(),
+            expected_revision: other.revision,
+        })
+        .unwrap();
+        let listing = app
+            .list_documents(ListDocumentsRequest { limit: 100 })
+            .unwrap();
+        let active_hash = listing
+            .documents
+            .iter()
+            .find(|item| item.document_id == active_id)
+            .unwrap()
+            .file_sha256
+            .clone();
+        let other_hash = listing
+            .documents
+            .iter()
+            .find(|item| item.document_id == other.document_id)
+            .unwrap()
+            .file_sha256
+            .clone();
+        let before = current(&session).unwrap();
+        let invalid = run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::DeleteDocument {
+                external_sha256: None,
+                document_id: other.document_id.clone(),
+                file_sha256: other_hash.clone(),
+                expected_revision: Some(0),
+                confirm_absence: false,
+            },
+        );
+        assert!(matches!(invalid.result, BackendResult::Failed { .. }));
+        assert_eq!(current(&session).unwrap(), before);
+        app.close_document(CloseDocumentRequest {
+            document_id: other.document_id.clone(),
+            expected_revision: other.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let deleted = run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::DeleteDocument {
+                external_sha256: None,
+                document_id: other.document_id.clone(),
+                file_sha256: other_hash,
+                expected_revision: None,
+                confirm_absence: false,
+            },
+        );
+        assert!(matches!(
+            deleted.result,
+            BackendResult::DocumentDeleted {
+                session_closed: false,
+                durability: DurabilityView::Synced,
+                ..
+            }
+        ));
+        assert_eq!(deleted.resulting_epoch, None);
+        assert_eq!(current(&session).unwrap(), before);
+        let command = EditorCommand::DeleteDocument {
+            external_sha256: None,
+            document_id: active_id.clone(),
+            file_sha256: active_hash,
+            expected_revision: Some(before.1.value()),
+            confirm_absence: false,
+        };
+        let epoch = session_guard(&session).epoch;
+        assert!(matches!(
+            execute(&app, &session, epoch - 1, command.clone()),
+            BackendResult::Failed { .. }
+        ));
+        assert!(
+            layout
+                .root()
+                .join(format!("projects/{active_id}.drawcanvas"))
+                .exists()
+        );
+        let deleted = run_event(&app, &session, 4, command);
+        assert!(matches!(
+            deleted.result,
+            BackendResult::DocumentDeleted {
+                session_closed: true,
+                ..
+            }
+        ));
+        assert_eq!(deleted.document_id.as_deref(), Some(active_id.as_str()));
+        assert_eq!(deleted.session_epoch, epoch);
+        assert_eq!(deleted.resulting_epoch, Some(epoch + 1));
+        assert!(current(&session).is_none());
+        assert!(matches!(
+            save(&app, &session, 0.0, 0.0, 1.0),
+            BackendResult::Saved {
+                save: SaveView::Failed { .. }
+            }
+        ));
+        assert!(
+            !layout
+                .root()
+                .join(format!("projects/{active_id}.drawcanvas"))
+                .exists()
+        );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn unnamed_candidates_include_saved_and_live_names_and_exports_keep_session_state() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let first = run_event(&app, &session, 1, EditorCommand::NewDocument { name: None });
+        let BackendResult::Opened { document: first } = first.result else {
+            panic!("expected open");
+        };
+        assert_eq!(first.name, "未命名画布");
+        assert!(matches!(
+            save(&app, &session, 0.0, 0.0, 1.0),
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        // A second saved project and an unsaved current name must both count.
+        let saved = app
+            .create_document(CreateDocumentRequest {
+                name: Some("未命名画布 2".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: saved.document_id.clone(),
+            expected_revision: saved.revision,
+        })
+        .unwrap();
+        let third = run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::PrepareDocument {
+                intent_id: 1,
+                source: PrepareSource::New { name: None },
+            },
+        );
+        let BackendResult::CandidatePrepared {
+            document,
+            candidate_id,
+            ..
+        } = third.result
+        else {
+            panic!("expected candidate");
+        };
+        assert_eq!(document.name, "未命名画布 3");
+        run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: Some(1),
+            },
+        );
+        let adopted = run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::AdoptCandidate {
+                intent_id: 1,
+                candidate_id,
+            },
+        );
+        assert!(matches!(adopted.result, BackendResult::Opened { .. }));
+        let fourth = run_event(
+            &app,
+            &session,
+            5,
+            EditorCommand::PrepareDocument {
+                intent_id: 2,
+                source: PrepareSource::New { name: None },
+            },
+        );
+        let BackendResult::CandidatePrepared {
+            document,
+            candidate_id,
+            ..
+        } = fourth.result
+        else {
+            panic!("expected candidate");
+        };
+        assert_eq!(
+            document.name, "未命名画布 4",
+            "the live unsaved name counts too"
+        );
+        run_event(
+            &app,
+            &session,
+            6,
+            EditorCommand::ReleaseCandidate {
+                intent_id: 2,
+                candidate_id,
+            },
+        );
+        let changed = run_event(
+            &app,
+            &session,
+            7,
+            EditorCommand::AddNode {
+                node_type: "note".into(),
+                x: 15.0,
+                y: 20.0,
+            },
+        );
+        let BackendResult::GraphApplied { document, .. } = changed.result else {
+            panic!("expected graph");
+        };
+        assert!(document.session.needs_save);
+        let target = layout.root().with_extension("drawcanvas");
+        let before = current(&session).unwrap();
+        let epoch = session_guard(&session).epoch;
+        let stale = execute(
+            &app,
+            &session,
+            epoch - 1,
+            EditorCommand::ExportDocument {
+                target: target.clone(),
+            },
+        );
+        assert!(matches!(stale, BackendResult::Failed { .. }));
+        assert!(!target.exists());
+        let exported = run_event(
+            &app,
+            &session,
+            8,
+            EditorCommand::ExportDocument {
+                target: target.clone(),
+            },
+        );
+        assert!(matches!(
+            exported.result,
+            BackendResult::DocumentExported {
+                durability: DurabilityView::Synced
+            }
+        ));
+        assert_eq!(current(&session).unwrap(), before);
+        assert!(session_guard(&session).needs_save);
+        let imported = app
+            .import_document(ImportDocumentRequest {
+                source_path: target.to_str().unwrap().into(),
+            })
+            .unwrap();
+        assert_eq!(imported.document.nodes[0].x, 15.0);
+        assert_eq!(imported.document.nodes[0].title, "新便签 1");
+        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn recent_listing_is_app_scoped_and_managed_open_uses_safe_candidate_adoption() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let original = app
+            .create_document(CreateDocumentRequest {
+                name: Some("持久项目".into()),
+                document_id: None,
+            })
+            .unwrap();
+        app.save_document(SaveDocumentRequest {
+            document_id: original.document_id.clone(),
+            expected_revision: original.revision,
+        })
+        .unwrap();
+        app.close_document(CloseDocumentRequest {
+            document_id: original.document_id.clone(),
+            expected_revision: original.revision,
+            discard_changes: false,
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        run_event(
+            &app,
+            &session,
+            1,
+            EditorCommand::NewDocument {
+                name: Some("当前画布".into()),
+            },
+        );
+        let before = current(&session).unwrap();
+        let listed = execute(&app, &session, u64::MAX, EditorCommand::ListDocuments);
+        let BackendResult::DocumentsListed { listing } = listed else {
+            panic!("{listed:?}");
+        };
+        assert_eq!(listing.projects.len(), 1);
+        assert_eq!(listing.projects[0].document_id, original.document_id);
+        assert_eq!(current(&session).unwrap(), before);
+        assert!(!needs_document(&EditorCommand::ListDocuments));
+        let prepared = run_event(
+            &app,
+            &session,
+            2,
+            EditorCommand::PrepareDocument {
+                intent_id: 7,
+                source: PrepareSource::Managed {
+                    document_id: original.document_id.clone(),
+                },
+            },
+        );
+        let BackendResult::CandidatePrepared { candidate_id, .. } = prepared.result else {
+            panic!("{:?}", prepared.result);
+        };
+        assert_eq!(
+            current(&session).unwrap(),
+            before,
+            "preparing never replaces the current document"
+        );
+        let premature = run_event(
+            &app,
+            &session,
+            3,
+            EditorCommand::AdoptCandidate {
+                intent_id: 7,
+                candidate_id: candidate_id.clone(),
+            },
+        );
+        assert!(matches!(premature.result, BackendResult::Failed { .. }));
+        assert!(matches!(
+            save(&app, &session, 0.0, 0.0, 1.0),
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        let closed = run_event(
+            &app,
+            &session,
+            4,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: Some(7),
+            },
+        );
+        assert!(matches!(closed.result, BackendResult::Closed { .. }));
+        let adopted = run_event(
+            &app,
+            &session,
+            5,
+            EditorCommand::AdoptCandidate {
+                intent_id: 7,
+                candidate_id,
+            },
+        );
+        let BackendResult::Opened { document } = adopted.result else {
+            panic!("{:?}", adopted.result);
+        };
+        assert_eq!(document.document_id, original.document_id);
+        assert_eq!(document.name, "持久项目");
+        let missing = run_event(
+            &app,
+            &session,
+            6,
+            EditorCommand::PrepareDocument {
+                intent_id: 8,
+                source: PrepareSource::Managed {
+                    document_id: "00000000-0000-4000-8000-000000000099".into(),
+                },
+            },
+        );
+        assert!(matches!(missing.result, BackendResult::Failed { .. }));
+        assert_eq!(current(&session).unwrap().0, original.document_id);
+        assert!(session_guard(&session).candidates.is_empty());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
     fn generator_node_stays_unconfigured_without_model_config() {
         let (generator, subtitle) = {
             let node = ui_node(CanvasNodeType::Generator, 2, 10.0, 20.0);
@@ -2802,6 +5768,112 @@ mod tests {
         assert!(generator.image_size.is_none());
         assert_eq!(generator.generation_count, Some(1));
         assert_eq!(generator.color.as_deref(), Some("#7c5cff"));
+    }
+
+    #[test]
+    fn all_main_node_types_can_be_created_saved_and_reopened_through_the_worker() {
+        let layout = temp_layout();
+        let app = CoreApp::new(CoreAppConfig {
+            run_mode: RunMode::Mock,
+            layout: layout.clone(),
+        })
+        .unwrap();
+        let session = Arc::new(Mutex::new(WorkerSession::default()));
+        let opened = run_event(&app, &session, 1, EditorCommand::NewDocument { name: None });
+        let BackendResult::Opened { document } = opened.result else {
+            panic!("new document failed");
+        };
+        let id = document.document_id;
+        let types = [
+            "prompt",
+            "storyboard",
+            "shot-list",
+            "generator",
+            "compositor",
+            "image",
+            "layer-split",
+            "reference-folder",
+            "chat",
+            "note",
+            "video",
+            "video-reference",
+            "audio",
+        ];
+        for (index, kind) in types.iter().enumerate() {
+            let added = run_event(
+                &app,
+                &session,
+                index as u64 + 2,
+                EditorCommand::AddNode {
+                    node_type: String::from(*kind),
+                    x: index as f64 * 400.0,
+                    y: 0.0,
+                },
+            );
+            let BackendResult::GraphApplied {
+                document,
+                changed,
+                affected,
+            } = added.result
+            else {
+                panic!("{kind}: {:?}", added.result);
+            };
+            assert!(changed);
+            assert_eq!(affected.len(), 1);
+            assert_eq!(document.nodes.len(), index + 1);
+            let node = document
+                .nodes
+                .iter()
+                .find(|node| node.id == affected[0])
+                .unwrap();
+            assert_eq!(node.type_key, *kind);
+            assert!(node.title.ends_with(" 1"));
+        }
+        assert!(matches!(
+            save(&app, &session, 0.0, 0.0, 1.0),
+            BackendResult::Saved {
+                save: SaveView::Confirmed { .. }
+            }
+        ));
+        let closed = run_event(
+            &app,
+            &session,
+            30,
+            EditorCommand::Close {
+                discard_changes: false,
+                intent_id: None,
+            },
+        );
+        assert!(matches!(closed.result, BackendResult::Closed { .. }));
+        let reopened = app
+            .open_document(OpenDocumentRequest { document_id: id })
+            .unwrap();
+        assert_eq!(reopened.document.nodes.len(), 13);
+        let video = reopened
+            .document
+            .nodes
+            .iter()
+            .find(|node| node.node_type == CanvasNodeType::Video)
+            .unwrap();
+        assert_eq!(video.video_duration, Some(5));
+        assert_eq!(video.video_resolution, Some(VideoResolution::P768));
+        let audio = reopened
+            .document
+            .nodes
+            .iter()
+            .find(|node| node.node_type == CanvasNodeType::Audio)
+            .unwrap();
+        assert_eq!(audio.audio_voice_id.as_deref(), Some("female-shaonv"));
+        assert_eq!(audio.audio_speed, Some(1.0));
+        let reference = reopened
+            .document
+            .nodes
+            .iter()
+            .find(|node| node.node_type == CanvasNodeType::VideoReference)
+            .unwrap();
+        assert_eq!(reference.title, "视频素材 1");
+        assert_eq!(reference.color.as_deref(), Some("#38bdf8"));
+        let _ = std::fs::remove_dir_all(layout.root());
     }
 
     #[test]
@@ -2818,6 +5890,8 @@ mod tests {
             })
             .expect("create");
         let session = Arc::new(Mutex::new(WorkerSession {
+            clipboard: None,
+            external_sources: BTreeMap::new(),
             epoch: 0,
             document_id: Some(created.document_id.clone()),
             revision: Some(created.revision),
@@ -2876,6 +5950,8 @@ mod tests {
         })
         .expect("core app");
         let session = Arc::new(Mutex::new(WorkerSession {
+            clipboard: None,
+            external_sources: BTreeMap::new(),
             epoch: 0,
             document_id: Some(String::from("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")),
             revision: Some(DocumentRevision::new(1).expect("revision")),

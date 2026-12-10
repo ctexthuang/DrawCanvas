@@ -1,5 +1,7 @@
 # DrawCanvas 核心契约（迁移冻结版）
 
+> **主版本兼容增量（2026-12-04）**：当前对齐 `main@f4f5dde`，见 [主版本对齐](main-parity.md)。v1 文档新增白名单类型 `video-reference`、可选 `videoAnalysisPrompt`（20,000 UTF-16 units，NodePatch 保留/设置/清除）、`video-reference → prompt` 图规则，以及文档 videoDuration 4–30、VideoResolution 480P/720P/768P/1080P/2K/4K。十三类创建/保存/重开及新字段 round-trip 已测。此增量针对文档与图兼容；下文旧 D12/各适配器运行参数范围尚未全部迁移，不据此声称视频调用已完成。
+
 - 状态：阶段 1–2 已通过；阶段 3 语义契约已按 `stage3-review.md` §7 冻结（2026-11-28），首批代码进行中，业务与 GUI 尚未验收；其余条款继续有效
 - 源码基线：`main` @ `19d17618d200ba80280f8650e935fc2a72c3f41e`（与本地 `React` 保留分支同一提交）
 - 适用：Electron/React 旧实现与 Rust + Ely GPUI 新实现之间的兼容层
@@ -1967,3 +1969,174 @@ V2/V2r/V2d 的 `fixture-provider:seedream-4-0`/`doubao-seedream-4-0` 是**规范
 | 自动保存 | `src/renderer/App.tsx:201-217` |
 | 更新检查 | `src/main/application/update-check-service.ts`；`src/main/infrastructure/github-release-client.ts` |
 | 打包发布 | `forge.config.cjs`；`.github/workflows/release.yml` |
+
+## 16. 当前主版本对齐：最近项目与保存文件（2026-12-04）
+
+本节记录用户要求继续完整复刻 `main@f4f5dde` 后新增的实际接口。前文早期“列表/外部导出不在本轮”的范围限制按历史保留；当前实现以本节与 [主版本对齐记录](main-parity.md) 为准。没有调整依赖或存储后端，也没有放开 UI 直接读写目录。
+
+### 16.1 只读最近项目
+
+`CoreApp::list_documents(ListDocumentsRequest { limit })` 接受 1–100，返回受管 `projects` 中 UUID-v4 `.drawcanvas` 的名称、更新时间及解析后的毫秒值、节点数、前三种节点颜色和实际文件字节的 `fileSha256`。当前按文档修改时间与受管访问索引的较新值倒序，同时间优先访问索引顺序、再按 id 排序；详见 §18。`readableCount` 是本次成功读取数量，先于返回数量截断；`unreadableCount` 是本次确认不可读数量；`complete=false` 表示目录/读取预算触顶，或最近索引不可读而外部来源数量未知，不能当完整项目总数。
+
+目录最多访问 2,048 个条目，总读取预算 64 MiB，单文档沿用 20 MiB 有界校验；读取失败保守扣除该次上限。每个目录和文件继续通过锚定描述符与 NOFOLLOW 访问，返回前复核目录绑定。列表只作恢复投影，不创建会话、不落盘迁移、不覆盖坏文件。非 Unix 与不提供目录能力的注入存储继续明确失败。
+
+app 将列表作为应用级请求，按独立 request id 接收，不参与文档修订或保存/关闭计数。刷新失败保留上次确认的数据，部分结果、坏文件与真空态分别展示。点击其他项目使用既有 Managed candidate prepare → 旧图保存/确认关闭 → adopt；当前活动 id 只恢复同一会话。
+
+### 16.2 自动编号
+
+core 的显式名称与默认文档接口保留。app worker 在无显式名称的新建请求中读取最近项目名称并合并当前未保存会话名，按主版本规则选 `未命名画布`、`未命名画布 2` 起首个未占用编号，2–10,000 均占用时使用毫秒时间后缀。当前扫描/返回范围有界，不声称在超过预算的全部磁盘项目中实现全局唯一约束；列表读取失败时明确拒绝本次新建，保留旧画布。
+
+### 16.3 用户所选文件导出
+
+`CoreApp::export_document(ExportDocumentRequest { documentId, expectedRevision, targetPath })` 校验活动会话与修订，序列化同一受控文档快照，并返回 `{ revision, durability }`。它与 `save_document` 是两个用例：导出不改变文档修订、`needsSave`、`saveWarning`、受管保存确认或媒体引用，也不把外部文件加入受管目录扫描。
+
+只接受用户原生保存面板给出的绝对 `.drawcanvas` 路径。存储 adapter 从 `/` 逐级 NOFOLLOW 打开现有父目录，通过目录身份拒绝数据根及受管目录（含大小写别名），拒绝 `..`、链接与非普通目标；不创建任意父目录。写入同目录 0600 临时文件并同步，核对目录绑定后 rename 发布，再同步父目录并复核绑定。发布前失败保留旧目标；发布后失败返回 `Unknown`，不能声称未写入或已确认。进程内导出由独立串行门协调，非 Unix 无绝对路径回退。
+
+UI 在打开保存面板前等待已接收编辑，提交原文本 Entity 的已上屏草稿与合并视口；组合输入先拒绝，等待中新编辑取消本次导出。回调复核文档 id/epoch 与冻结/草稿状态，旧会话命令也由 worker 再拒绝。取消不写文件。成功提示 2.4 秒，错误/Unknown 保留重试入口；导出提示不覆盖原自动保存告警。
+
+格式与主版本 `canvas:save-file` 一致：漂亮打印 JSON 加末尾换行，媒体仍是受管文件名引用，**不是打包媒体的便携工程**。完整图历史及跨平台原生保存面板仍需继续实现/验收；最近排序见 §18，外部来源关联见 §19；原版删除菜单由下节接入。
+
+## 17. 受管项目删除（2026-12-04）
+
+`CoreApp::delete_document(DeleteDocumentRequest { documentId, expectedFileSha256, expectedExternalSha256, expectedRevision, confirmAbsence })` 返回 `{ documentId, sessionClosed, durability }`。UUID-v4 和 SHA-256 在 core 验证，`expectedRevision` 仅对活动会话必需；非活动会话传修订、活动会话不传或修订不匹配均拒绝。普通删除前重新有界读取并校验同 id 文档及文件 hash，不用恢复投影重写原文件来删除。
+
+锁顺序现为任务表 `T → recent_gate → sessions → document`（外部条目扩展见 §19）。目标仍有 queued/running 或 durability-warning 任务时拒绝；活动文档有 dirty、saving 或 save-warning 时拒绝，失败保留原会话。整个读取/移除/会话退休阶段保持这些锁，任务提交不能穿插注册。`open_document` 持会话表锁完成读取、解析和插入，避免删除期间注册旧快照。`save_document` 持会话表锁取得文档锁并标记 saving，随后释放会话表执行 I/O；保存准入不能先持旧 Arc、等会话删除后再重新发布文件。保存完成路径不反向取得会话表锁。
+
+`Storage::remove_document(file, expectedBytes)` 只允许 Projects 下 `.drawcanvas`。Unix adapter 使用锚定目录 FD/NOFOLLOW，核对普通文件、字节、device/inode、size/mtime 与目录绑定后 unlink，随后同步目录并复核绑定；非 Unix 与不支持的注入存储明确失败。该协议保证进程内单写者与目录/链接保护，不承诺消除外部进程在最后检查与 unlink 间替换最终文件名的窗口。不得将其扩展成 UI 任意路径删除或媒体 GC。
+
+unlink 前失败返回错误并保留文件/会话；unlink 后同步或绑定确认失败返回 `Unknown`，仍移除活动会话，防止自动保存复活文件。文件已经缺席时只确认缺席及目录同步，不删除替代项。`confirmAbsence=true` 专用于 Unknown 重试：不允许活动会话，不再尝试 unlink，文件重新出现时保留它并要求重新读取/确认。媒体、历史、任务记录不随项目删除。
+
+app 使用独立删除 request id 和源会话 epoch 接收结果，worker 仍检查 epoch、当前文档身份与候选占用。只有 core 返回 `sessionClosed` 才退休当前 UI/worker 会话；保留模型页面草稿。确认框显示前与回调后都检查页面/文档/修订/草稿等所有权；待确认及待删除阻止导航和窗口关闭。成功才移除缓存目标并刷新，晚到的旧列表不能复活卡片；Unknown 提供“确认删除状态”，责任未解决时拒绝删除其他项目。
+
+隔离测试覆盖：删除非当前项目保其他会话与媒体/历史；修订/dirty/hash 冲突；删除前失败与删除后 Unknown；Unknown 重试保重新出现文件；保存准入并发；链接、变更字节、目录重绑定；活动生成任务；worker 旧 epoch、候选和当前会话退休。最终工作区 core271＋app174＝445 项、fmt、严格 Clippy、release 通过。GUI 的确认框/取消及剩余边界见 [主版本对齐记录](main-parity.md#最近项目菜单与删除)，不把 core 测试称为 GUI 最终删除确认通过。
+
+## 18. 受管最近访问记录（2026-12-04）
+
+主版本 `recordRecentProjectUnsafe(document, path, accessedAt)` 把访问/保存时刻与旧摘要时间取较新值，写入摘要 `updatedAt`；没有给画布增加 `accessedAt` 字段。原生 `record_document_access(RecordDocumentAccessRequest { documentId, reason })` 与文档保存分开，`reason` 为 `opened` 或 `saved`，返回 `{ documentId, durability }`。打开使用墙钟时间，保存使用当前文档的 `updatedAt`；旧访问更晚时不回退。它不修改画布正文、修订、dirty、save-warning 或保存确认。
+
+数据写在已有受管 Projects 的 `recent-access.json`，schemaVersion=1，最多 50 条 `{ id, accessedAt, external? }`，路径扩展后上限 256 KiB、深度 8；拒绝重复键/id、未来版本、未知字段、无效 UUID-v4/时间与超限数据。该原生文件与 Electron 的 `recent-projects.json` 分开；外部来源扩展见 §19，不冒称已迁移旧索引。沿用锚定 FD、NOFOLLOW、0600 临时文件、原子发布与文件/目录同步，不新增依赖或存储后端。
+
+进程内 `recent_gate → sessions → document`；访问记录持会话表直至发布，删除/关闭不能在同一次记录中途退休目标；列表持 recent_gate 获取一致的访问索引并作有界扫描，不创建会话或写记录。它们不在持 document 后请求任务锁；删除现按 `T → recent_gate → sessions → document` 串行读取/清除条目，不存在 recent_gate 后再取得 T 的反向路径。并发访问不会丢失另一文档记录。无活动会话的重试重新读取实际受管文件，文件已删除则 NotFound，不凭元数据生成项目。普通删除现在清除对应访问条目；发布失败按 §19 的 Unknown 责任重试。
+
+发布前失败保旧索引，发布后失败返回 Unknown；相同时间的重试也重写并同步，不能仅凭字节相同返回 Synced。读到坏索引时列表保留可用文档及真实计数，附 `accessWarning` 并按文档时间降级排序；记录请求明确失败，原文件不覆盖。受管列表现按 `max(accessedAt, document.updatedAt)` 排序/显示；同一时刻优先最近记录顺序，其次按 id 稳定排序。显示时间允许 RFC3339 的无毫秒、多位小数秒与明确时区，仍验证日历值；不放宽任务超时/持久任务的严格解析器，也不假定无时区字符串的本地时区。
+
+app 在收到实际 Opened、从 Home 恢复当前会话，以及成功导出后提交独立 metadata 命令；候选准备和释放不提交。worker 拒绝仍占用候选的目标；命令按显式 documentId 作用于数据根，不受当前画布 epoch 改变影响，结果按独立 request id/目标接收，根重新接入清除旧槽。没有第二份可写文档栈。失败/Unknown 按目标保留重试责任，成功才清对应提示并使旧列表失效；它不进入保存/关闭的修订计数。画布仅提供“返回文件页重试”，Home 提供独立重试或重新读取；不把最近索引失败展示成丢弃画布入口。
+
+新增测试覆盖重启/原始字节与会话状态不变、时钟回退、保存时间不覆盖更晚访问、同时写入、50 条窗口与相同时间顺序、损坏/未来/超限/重复键、链接、前置失败/Unknown/重试、删除后不复活、时间偏移与严格任务解析分离，以及 worker 的候选/跨 epoch/失败投影。最终 core278＋app175＝453 项及质量门通过；原生排序/重启、错误与恢复重试证据和准确构建范围见 [当前对齐记录](main-parity.md#最近访问顺序与独立错误恢复)。
+
+## 19. 外部最近来源与缺失副本恢复（2026-12-04）
+
+本节扩展原生最近索引，不修改 Electron 的历史文件。旧 schemaVersion=1、仅含 id/accessedAt 的记录仍接受；每条可增加 `external: { path, sourceDocumentId }`。路径为用户文件面板选择的绝对 `.drawcanvas`/`.json`，上限 4096 字节，拒绝 NUL、父目录组件与未知字段。受管 id 必须为 UUID-v4；源文档 id 现按文档数据校验为非空、至多 128 字符，可为非 UUID，永不作为受管路径使用，具体增量见 §20。50 条完整记录预算为 256 KiB，深度仍为 8，坏/未来版本保持原文件不覆盖。路径仅存在于 core/worker 及受管元数据，卡片 DTO 只带 `location` 和外部条目确认摘要。
+
+`RecordDocumentAccessRequest` 新增可省略 `externalSource: { path, sourceDocumentId }`。worker 在实际候选采用后保留导入时的源 id 与选择路径；成功导出才更新到所选导出路径与原生 id。准备/释放候选、导出失败/Unknown 不更改已确认来源。元数据提交前重新用只读 ImportSource 锚定路径、有界读取及解析并核对源 id，不接通 UI 文件系统访问，也不提供外部删除/任意路径写能力。worker 锁在文件 I/O 前释放；关联失败沿用独立结果与重试，不将已成功的导出说成失败。
+
+`list_documents` 保持只读，合并受管文档与最多 50 个已登记来源，外部正文也计入同一 64 MiB 预算及单文件 20 MiB 上限。源可读且身份一致时 `location=file`，受管副本仍是正文权威；源不可读但副本完整时 `location=autosave`，副本不受影响。副本缺席而来源有效时仍提供同一原生 id 的卡片。预算不足不判断损坏；来源索引不可读时 `complete=false`，避免把未知外部项目数显示成完整零项。
+
+`open_recent_document({ documentId })` 返回 `{ opened, externalSource? }`。优先原 `open_document` 的受管会话；仅在文件确实缺席时，用索引来源走既有正文/媒体导入，但以原生 id `write_new`，不分配另一个项目 id、不替换已有目标或原文件。源 id 变化、链接/非普通文件、无效来源及目标碰撞均拒绝。原文件 id 与目标原生 id 相同的导出恢复不再伪造 DocumentIdReassigned 诊断。恢复前取得 `T → recent_gate`，确认任务表恢复没有 queued/running 或 durability-warning；可靠标记中断后可恢复，任务恢复仍 Unknown 时拒绝。媒体导入前释放 T，保持 recent_gate 串行，且不在持 recent_gate 后重新获取 T。
+
+删除仍只通过受管 Projects FD 移除 `.drawcanvas`。外部条目时新增 `expectedExternalSha256`，摘要覆盖 id/访问时刻/来源引用，确认后条目变化则拒绝。源原文件永不 unlink。移除受管副本后再清除对应元数据；这不是跨文件事务：元数据发布前/后失败统一返回 Unknown，已退休会话不复活。确认缺席重试接受原条目仍在或已完成清除的情形，不删除重新出现的受管副本，也不接受已变更的新外部条目。UI 对外部 Unknown 明示原文件保留，且禁止重新打开同一未确认删除的条目，避免恢复副本与删除确认交错。
+
+索引不可读时列表保留有效受管卡片，但 `complete=false`：无法确定外部来源数量，不能显示完整总数。重试仅重新读取，不修复或覆盖坏/未来版本索引。
+
+本批新增 8 项测试（core7、worker1）：导入和导出两类身份关系/缺席恢复、跨重启与共享预算、原文件/导出字节不变、引用更改拒绝、元数据删除 Before/After 的 Unknown 与重试、链接/源 id 变化、未确认任务恢复，以及候选只在采用后关联/导出后改源。完整结果 core285＋app176＝461 项、fmt、严格 Clippy、release 通过。实际原生 Open/Save、标签/警示/取消、移走副本后的重启恢复来自 `14f0ebb5…`；最终 `446a8cd4…` 验证坏索引的部分计数与恢复重读，完整路径未重复执行。原始日志与快照见 `.local-data/external-recents-20261204/report.md`、`verification.json`，边界详见对齐记录。
+
+底层显式导入仍分配新原生 id；文件面板打开现由 §20 的独立用例处理身份复用。完整副本存在时不自动采纳外部修改，历史 Electron 索引也未迁移。这些仍是主版本完整等价的差距，不能由本批通过推定已完成。
+
+## 20. 文件打开的源身份复用（2026-12-04）
+
+main 的 `canvas:open-file` 保留源文档 id，`recordRecentProjectUnsafe` 按 id 更新唯一条目。原生文件面板改用 `open_project_file(ImportDocumentRequest { sourcePath })`；底层 `import_document` 继续用于显式创建独立副本。新用例返回 `{ opened, externalSource, alreadyOpen }`，路径只来自文件面板，经既有 ImportSource/NOFOLLOW、单文件 20 MiB 有界读取与文档解析。解析后的同一份正文用于身份解析和首次导入，不为第二次读取文件正文打开替换窗口。
+
+身份解析使用 `T → recent_gate → sessions`，最近索引中的源 id 优先映射到已存在的原生 id；合法 UUID-v4 来源首次打开保留其 UUID，非 UUID 来源分配受管 UUID。已有受管文件或会话的同 UUID 也参与复用。索引中有多个匹配原生 id 时明确冲突，请用户从最近项目选择；不合并、删除或覆盖历史副本。坏/未来索引无法可靠解析旧映射时打开失败并保留当前画布，不能分配新 id 猜测；最近列表仍可显示有效卡片和独立索引重试。
+
+最近条目增加兼容的可选 `originalDocumentId`，保留首次导入的源身份。已有旧 external 记录在下次记录访问时也会保留其不同于原生 id 的源身份；导出切换到包含原生 id 的新文件时不会抹去此关联。源 id 与 originalDocumentId 都是非空至多 128 字符的数据，只有原生 id 拼接受管文件名；索引预算、条数与深度上限不变，序列化超限仍拒绝发布。删除确认摘要包含整个条目，因此来源身份更新同样会使旧删除确认失效。
+
+已有受管副本优先；正文损坏、链接或读取失败不会用源文件覆盖它。副本缺席才复用既有媒体导入和 `write_new`；恢复前确认没有 queued/running 或 durability-warning 任务，媒体导入前释放 T，且不在 recent_gate 后重新取得 T。原生 id、原文件和所有已存在副本保持保护。
+
+worker 将候选分为拥有独立会话和借用当前会话两种。打开已在当前编辑的同 id 来源时，候选只借用会话；取消只移除候选句柄，绝不 close 当前文档。采用核对意图/来源 id/epoch 后返回 `CurrentDocumentReused`，不增加 epoch、不应用准备时的旧快照。UI 只回到画布并记访问，保留 TextInput Entity、草稿、预编辑、选择、视口和保存责任。打开其他已有项目仍准备独立会话、可靠关闭旧画布后采用。只有实际采用才转移新的来源关联。未确认删除时，文件面板打开被阻止，避免同 id 恢复与删除确认交错。
+
+历史索引中已经丢失、被 50 条窗口淘汰，或在本扩展前导出后抹去的非原生源身份无法凭空还原；非 UUID 来源依赖已确认的映射，元数据未成功保存前跨重启的身份复用也不保证。已有多个副本不做自动迁移。外部文件新修改的覆盖/合并与旧 Electron 索引迁移仍待对齐。
+
+新增 core4＋worker2：同 UUID 重复打开/跨路径/重启并保留自动保存、非 UUID 的旧 remap/导出后原身份/缺失副本恢复、多副本歧义与坏索引拒绝、坏受管副本不覆盖，以及当前 dirty 会话的借用/取消/采用/epoch 与其他画布的可靠切换。原任务恢复测试分别用两份独立引擎验证最近卡片和文件打开；不能把第二次可靠恢复后的成功误作未确认保护失败。最终 core289＋app178＝467 项和质量门通过；最终 release `8e2561ab…` 的实际重复打开/其他画布切换/重启证据见主版本对齐记录及 `.local-data/project-identity-20261204/report.md`。
+
+## 21. 会话图历史与撤销／重做（2026-12-09）
+
+main `InfiniteCanvas.tsx` 的 HISTORY_LIMIT=30，`canvas-graph.ts` 的 snapshotGraph/restoreGraph 只保存 nodes/connections，保留当前文档身份、名称和视口。本批在 core 会话增加同样 30 步的图历史，采用编码快照，撤销/重做两栈合计最多 64 MiB；超限只修剪最旧快照。历史不写入画布 JSON，关闭并重开 core 会话或重启后深度为 0。返回 Home 保留同一原生会话时仍保留历史，与主版本组件卸载后重建的生命周期有差异。
+
+`DocumentSession` 新增默认 0 的 `undoDepth`/`redoDepth`，UI 直接投影。有效节点/连线编辑入栈并清 redo；无变化/失败操作不入栈，set_viewport 不入栈且不清 redo。`move_graph_history({ documentId, expectedRevision, redo })` 返回既有 ApplyGraphOperationOutcome；空栈为无变化，不增加修订。非空恢复只替换节点和连线，通过当前文档校验后更新当前时间、增加修订并置 needsSave，不回退 lastConfirmedRevision、lastReplacedRevision 或 saveWarning。复用现有可靠保存，撤销本身不表示已落盘。
+
+历史恢复按 `T → document`，先完成任务表恢复，再核对修订；存在 queued/running 或 durability-warning 任务时拒绝。注册/状态/结果/中断写回统一清空两栈，形成可靠性边界，不能把旧快照中的“生成中”或旧结果复活。恢复节点通过原 node lifecycle 计数区分新实例，旧任务结果不得写入重建节点。不删除媒体、历史文件或任务记录，也不对整个生成流程做回滚。这是相对 main 的保守边界；多步生成批次的整体撤销粒度仍未对齐。
+
+app 使用串行 worker 执行同一用例，保持当前会话 epoch。工具栏的撤销/重做按钮、Enter/Space、Cmd/Ctrl+Z、Shift+Cmd/Ctrl+Z 与 Cmd/Ctrl+Y 共用入口；文本输入拥有焦点时保留字段自己的快捷键。普通未提交文本的工具栏撤销先确认文本更新，再撤销该步；组合输入、未完成生成或文件操作不丢弃。等待文本确认期间的新编辑取消撤销意图；提交失败也清除意图，避免自动循环。恢复请求在途短暂禁用文本输入和新的图编辑，自己的结果返回后解除；成功时清选择/连线选择并同步权威快照。全局按键监听包在 FocusScope 外层，使根焦点与子控件的冒泡路径都能到达，且不修改 Ely/GPUI。
+
+测试覆盖节点/边和额外字段恢复、修订单调、视口独立、节点实例令牌、noop/冲突不消费历史、新分支清 redo、Unknown 保存责任、任务状态边界、30 步/64 MiB 修剪、worker 文本身份/epoch 及保存重开。实际窗口范围、最终二进制与剩余验收见主版本对齐记录和 `.local-data/graph-history-20261209/report.md`。
+
+最终 core294＋app179＝473 项、fmt、严格 Clippy、release 通过，二进制 SHA-256 为 `59f36e310f6fa3321d880dddc8189172b0bc3a99465b3243dff343a5204cdc90`。原生窗口复验工具栏和根快捷键、90% 视口独立、未提交中英文多行的撤销/重做，以及保存后中断重启的内容保留/历史清空。测试进程已终端中断并回收，正常 OS 关闭不在此证据范围。
+
+## 22. 会话内节点剪贴板与原子粘贴（2026-12-09）
+
+`copy_graph_selection({ documentId, expectedRevision, nodeIds })` 返回 `GraphSelection { marker, nodes, connections }`，复核当前修订、1–500 个存在且不重复的节点 id，按文档顺序复制完整节点和内部连线。marker 为 `drawcanvas:nodes:` 加随机 UUID，编码快照超过 20 MiB 拒绝。复制不修改文档、修订、dirty、保存告警或历史，包括已有 redo。
+
+`GraphOperation::PasteNodes { selection, x, y }` 不读取系统剪贴板。先验证选择内容、容量和坐标，用 main 的十三类默认尺寸、自定义宽高及折叠文件夹 98px 高度计算包围盒，将中心移至目标世界坐标；`floor(value + 0.5)` 对齐 Math.round 的负半数语义。新节点按类型前缀加 UUID，新边重映射端点并生成 UUID，边 extra 按 main 不复制；节点内容、媒体名与 extra 保留，generationBatchId/generationBatchIndex 清空。候选整图通过文档、连接规则和新增媒体验证后，才走一次 apply/history/revision/lifecycle，保存与 Unknown 责任不变；失败没有部分节点、边或历史消费。
+
+worker 只保留一份当前会话快照，UI 仅持标记和数量。Paste 命令复核标记，旧 epoch 沿用入口拒绝，真实关闭或打开清快照。UI 在粘贴事件及等待草稿确认后再次读取系统剪贴板，标记不符即废弃关联，离开画布页也清标记；外部正文不反序列化为图操作。系统写入后读取确认，失败不显示复制成功。Cmd/Ctrl+A/C/V、右键复制已接，文本字段保留自身动作。
+
+原历史等待/冻结路径推广为单个图操作意图，供历史、复制和粘贴复用。普通草稿先确认，合成预编辑不强制提交，新编辑/提交失败取消等待，自己的返回才解除冻结。UI 活动/未确认任务保护与新增缺失媒体拒绝比 main 保守；它不导入媒体、生成任务或改变复制时的原节点。原节点后来编辑或删除，不影响快照。
+
+新增 core3＋worker1，覆盖快照脱离原图、内部边、批次身份清除、extra/布局保留、一次历史/修订、复制不消费 redo、保存重开、错误原子性、容量/坐标/身份/缺失媒体拒绝、负半数/折叠尺寸及 worker 标记/epoch/关闭重置。最终 core297＋app180＝477 项、fmt、严格 Clippy、release 通过；二进制 `5531f8cb978eb2e0a989df56ed7288ed40ab27772ab8b005efcf3bbd84e88fc7` 的全选/复制/粘贴/撤销/文本隔离/右键/重启原生范围见本批报告。剪贴板图片/文件/URL、组成参考文件夹与完整视觉未完成。
+
+## 23. 图片组合与参考文件夹投影（2026-12-09）
+
+新增 `GraphOperation::GroupImages { nodeIds }`。校验 2–500 个存在且不重复的 image 节点、有效 imageFileName 和非 queued/generating 状态，文件名按文档顺序去重后必须为 2–50 张。按 main `groupImageSelection` 创建编号为已有文件夹数加一、颜色 #38bdf8、subtitle 为数量的 reference-folder；以所选图片实际/默认尺寸计算包围盒，按 Math.round 语义在其中心摆放默认 328×372 文件夹。
+
+组合移除所选图片节点及所有接触这些节点的旧边；按原边顺序收集 generator/compositor/video 目标，去重后生成文件夹输出边。其他图数据不变，新文件夹不继承原图片 extra 或生成批次字段。媒体保留在原位置，候选图通过现有字段/连接/新增媒体引用检查才一次提交，修订、历史和生命周期计数沿已有原子 apply。失败不部分删节点/连线、不消费历史，撤销可恢复完整原节点和边；组合不提供媒体删除或任务回滚能力。
+
+worker 增加 GroupImages 与 SetFolderCollapsed 命令，后者验证目标确为 reference-folder 再写受控 collapsed 字段。UI 组合使用已有单一图操作意图，沿用普通草稿确认、合成预编辑保护、新编辑取消、导航/生成/交错编辑保护；真正结果返回后选择新文件夹。活动或未确认任务时 UI 保守拒绝。NodeView/SceneNode 增加类型化 imageFiles/collapsed 投影，不从 extra 读取或造第二份可写图。
+
+文件夹体渲染数量、编号缩略图和折叠/展开按钮，默认折叠尺寸 328×98；图片使用既有 ReadImage 能力且全局至多 16 个在途读取。折叠文件夹也读取媒体供下游预览。生成器 reference_images 读取直连图片，以及直连文件夹的存储列表和输入图片，按文档/列表顺序全局去重并取前 16，保留来源节点与文件夹输出边身份。resolve_prompt 不再把文件夹作为未支持业务文本来源；原 prompt 规则和 core 请求验证保持。
+
+新增 core3＋app3：覆盖组合顺序/去重/居中/编号、三类目标与输入边移除、其他边保持、非法/不足/重复/缺失/生成中/超 50/缺失媒体拒绝及 50 边界，一次历史/修订/失败原子性、真实媒体保存重开，以及 worker epoch/折叠几何/undo/redo/会话重开、UI 资格与参考列表顺序/去重/16 上限。最终 core300＋app183＝483 项、fmt、严格 Clippy、release 通过。GUI 的组合创建/撤销来自 `26612cff…`，最终 `6a348f48…` 已验证冷启动折叠媒体、展开及其撤销/重做；完整范围见本批报告。添加/重排/移出文件夹图片、全部视觉/平台和真实生成仍未验收。
+
+
+## 24. 参考文件夹排序与移出（2026-12-09）
+
+基准仍为 `main@f4f5dde`，`InfiniteCanvas.tsx` 的 ReferenceFolderNode `moveImage`/`removeImage`（3532–3594）及缩略图操作栏。app 新增窄命令 `EditFolderImage { node, expected_files, index, action }`，action 为 Earlier/Later/Remove；复用既有 `GraphOperation::UpdateNode`，core API、媒体权限与文件删除能力没有扩展。
+
+1. worker 先校验会话 epoch，读取权威文档并要求 ReferenceFolder，随后比对完整 `imageFileNames` 与预期列表；不同返回 `FOLDER_CHANGED`。非法节点/索引返回 `INVALID_INPUT`。失败不改变文档、修订、保存责任或历史。
+2. Earlier/Later 交换当前项与相邻项。首项前移和末项后移为 core 既有空操作，不增加修订/历史。UI 禁用这两项，说明当前已在边界。
+3. Remove 过滤所有等于当前位置文件名的项，与 main 的 `filter(item !== fileName)` 一致。允许空列表，保留 subtitle、extra、几何、连线和媒体字节；输入边仍贡献引用。允许移出缺失的既有媒体，不引入新引用。
+4. 命令携带的是受管文件名快照，不能传路径访问/删除文件。既有媒体与字段校验仍由 core 执行；成功后投影 folder 列表及生成器稳定去重后的引用顺序。
+5. 每次成功字段修改使用原生会话图历史，支持撤销/重做和保存重开。main 的普通 `updateNode` 不自行 `pushUndo`，不将原生逐编辑历史称为 main 全部粒度等价。列表过期检查优先于提交 core，防止旧索引针对新列表生效。
+6. 展开三列缩略图的底部三按钮仅在对应缩略图 hover 或按钮焦点时可见，鼠标按下不启动节点拖动；启用项沿用现有 Tab/Enter/Space 按钮。UI 复用任务/导航/文件操作/输入法组合保护，普通未应用文本先确认，串行等待并冻结自身在途操作。
+
+新增 app3 回归覆盖以上数据与 worker 边界、真正 core 历史与存储往返，最新 core300＋app186＝486 项通过。可见窗口的实际范围、release hash 与质量门见 [本批报告](../../.local-data/folder-editing-20261209/report.md)。移出按钮没有在 GUI 最终执行，实际移出由合成受控回归证明；不以测试替代点击证据。添加/导入/拖入图片、完整失败重试、50 张滚动、全键盘/缩放/平台矩阵和真实生成仍未验收。
+
+
+## 25. 参考图批量添加与拖入（2026-12-10）
+
+基准 `main@f4f5dde` 的 `importImagesIntoNode`（2066 起）、`placeImportedImagesAt`（2298 起）、ReferenceFolderNode 添加按钮及 CSS。新增 app 命令 `ImportFolderImages { node, expected_files, sources }`，复用现有 `CoreApp::import_media` 和 `GraphOperation::UpdateNode`；没有新媒体删除或任意读写能力。
+
+1. UI 的“添加参考图”先经过原生图操作等待/普通文本确认，再开 `multiple=true` 文件面板。取消恢复画布；接收结果后核对文档身份/epoch，并重新检查当前文件夹列表。组合输入、导航、活动/未确认任务、在途图操作和拖动期间拒绝开始。
+2. 每批 1–50 张，接受 png/jpg/jpeg/webp，扩展名不区分大小写。worker 在发布前核对会话 epoch、core 修订与 worker 修订相同、文件夹类型、完整预期列表和原始数量小于 50。过期列表返回 `FOLDER_CHANGED`，非法数量/目标返回 `INVALID_INPUT`，格式错误返回 `INVALID_FILE`；Core 继续锚定路径、拒绝链接并验证字节/文件大小。
+3. Core 媒体导入接受本地 `.jpeg` 别名，使用 `.jpg` 合成/发布名称进行既有 JPEG 魔数和大小验证；受管 `validate_media_file_name` 不增加 `.jpeg`。源文件始终保留原字节。
+4. 顺序为原存储列表在先、导入文件在后，按文件名稳定去重，最多 50 张，与 main 的 Set/截取语义相同。每次媒体导入仍产生独立 UUID，不按相同源路径或内容合并。选择超过剩余位置时仍导入整批，文件夹只保留前 50。
+5. 全部导入完成后一次 UpdateNode，保留文件夹其他字段、extra、几何和连线，只增加一次修订/历史。任一导入或图操作失败不部分修改列表，支持重新选择重试。按既有 B2，已经发布的媒体在后续失败时保留；UI 说明保留事实，不声称主版本新文件回滚和图片库索引已实现。
+6. 文件夹卡片接 `ExternalPaths`（展开/折叠均可），过滤支持扩展名、最多取前 50，之后复用相同请求/worker；可接受拖入时绘制高亮边框。非图片有说明，满额拒绝追加。此处不处理空白画布、其他类型节点、网络 URL 或剪贴板位图。
+7. UI 添加按钮保持 main 的 30px 高、8px 字号、虚线边框、5px icon gap、底部位置；满额文案与无回调禁用一致。当前 GPUI PathPromptOptions 没有扩展名筛选，选择后由 worker 校验，这项平台差异保留。
+
+新增 core1＋app3 回归，覆盖 JPEG 别名/魔数拒绝、批量顺序与稳定去重、字段/边/媒体字节、一次历史/保存关闭重开、50 上限与截断、非法输入/旧 epoch/过期列表/缺文件/错魔数、部分媒体失败保图与重试。最终 core301＋app189＝490、fmt、严格 Clippy、release 通过。
+
+同一最终二进制 `05a151a4…` 的可见窗口通过取消、坏文件失败重试、多选导入、生成器预览、一步撤销/重做、50 张禁用和滚动、保存冷启动；主项目落盘与源字节核对正常。一次快捷键紧随点击的面板等待仍未定根因，后续按实际面板状态执行和取消后再打开成功，不称已修复；Finder drag 被工具 `noWindowsAvailable` 阻断，系统文件拖放未验收。GUI 删除/移出、真实生成、全键盘/IME/跨缩放主题和三平台不在本批证据。见 [报告](../../.local-data/folder-import-20261210/report.md)。
+
+## 26. 图片节点多选导入（2026-12-10）
+
+基准 `main@f4f5dde` 的 `InfiniteCanvas.tsx` 2066–2126 `importImagesIntoNode`。空图片节点显示 Upload 图标、“导入本地参考图”、格式/多选说明和“选择图片”按钮，复用文件夹的原生多选面板及图操作等待入口；系统面板确认按钮为“导入图片”。pending/failed 使用现有状态展示，不将其计为完整进度和错误 UI 对齐。
+
+1. 新增 `ImportedImage { fileName, title }` 和 `GraphOperation::ImportImagesIntoNode { nodeId, images }`；仅接受已经导入的受管媒体元数据，不接受路径。core 验证 1–50 张、Image 目标、非 queued/generating、非空且至多 200 UTF-16 单位标题、受管图片名称和所有媒体存在，包括最终容量截断的项。
+2. 第一张更新原节点的标题、subtitle“本地参考图”、imageFileName，并清除 generationStatus/generationError；保留原身份、几何、自定义宽高、颜色、extra、其余字段和全部原连线。后续图片以新 `image-UUID`、默认图片尺寸、颜色 `#23c8ff` 创建在相同 x、原 y＋序号×330，不新增连线。目标复用计入 500 节点上限，即最多接受 `min(批次数量, 501－现有节点数)`；满 500 时仍能填充原目标。
+3. 候选整图验证后只产生一次修订和一步历史；真正无变化不消费历史。失败不部分更新原节点或新增部分节点，撤销/重做与保存重开走既有 core 生命周期。
+4. app 窄命令 `ImportImageNode { node, expected_file, sources }` 在媒体发布前复核会话 epoch、权威修订、目标类型、预期图片名与生成状态。UI 面板返回后再次核对文档身份/epoch和目标；普通草稿先确认，合成输入/任务/导航/在途编辑继续保护。成功后选择原目标和新增图片。
+5. 文件夹和图片节点共享 `import_local_images`，继续由 CoreApp 导入校验字节、大小和路径。标题取去扩展名后修剪的文件名，按完整 Unicode 字符限制 200 UTF-16 单位，空名回退“本地图片”。B2 保留后续失败前已发布的媒体，反馈保留事实；图保持不变。图片库索引、媒体回滚、剪贴板/URL、空白画布及图片节点系统拖入未新增。
+
+新增 core4＋app3，最终 core305＋app192＝497。覆盖字段/边/extra 保留、摆放和 no-op、容量499/500、媒体和未知字段拒绝、一次修订/历史/保存重开，以及 worker 的预期目标/epoch/修订/生成状态、坏文件/部分媒体失败和 Unicode 标题边界。质量门和精确二进制/GUI 范围见 [本批报告](../../.local-data/image-node-import-20261210/report.md)。
+
+多选导入、坏文件重试、整批撤销/重做、文件夹共享面板及保存来自 `a705be15…` 的可见窗口；本批另修复用户截图中的节点上边框、首页多层封面与底部背景圆角，并补图片自身的圆角绘制。当前 GPUI overflow mask 是矩形，不能依赖父圆角裁剪子背景或图片；不修改 GPUI/vendor。最终构建的视觉和冷启动范围单独记录，不冒称重跑全部导入路径。先前快速面板等待仍未定根因，后续一次相同快操作成功不作为已修复证明。

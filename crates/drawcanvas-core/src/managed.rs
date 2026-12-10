@@ -23,6 +23,11 @@ use std::path::{Component, Path};
 pub(crate) const MANIFEST_FILE_NAME: &str = "draw-canvas-data.json";
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 4 * 1024;
 
+pub(crate) struct DirectoryListing {
+    pub(crate) names: Vec<String>,
+    pub(crate) complete: bool,
+}
+
 /// Closed set of managed directories. Callers never supply a relative path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ManagedDirectory {
@@ -156,6 +161,7 @@ pub(crate) type PublishHook = Box<dyn FnMut(&ManagedFile) + Send>;
 pub(crate) struct TestHooks {
     pub(crate) before_mkdir: Option<MkdirHook>,
     pub(crate) before_publish: Option<PublishHook>,
+    pub(crate) before_remove: Option<PublishHook>,
 }
 
 #[cfg(not(test))]
@@ -171,7 +177,7 @@ mod platform {
     use crate::atomic::{AtomicWriteError, NewWriteError, WritePolicy};
     use crate::layout::{NativeLayout, validate_manifest_bytes};
     use rustix::fs::{
-        AtFlags, FileType, Mode, OFlags, fchmod, fstat, fsync, linkat, mkdirat, open, openat,
+        AtFlags, Dir, FileType, Mode, OFlags, fchmod, fstat, fsync, linkat, mkdirat, open, openat,
         renameat, statat, unlinkat,
     };
     use rustix::io::Errno;
@@ -359,6 +365,20 @@ mod platform {
         }
     }
 
+    fn run_before_remove(hooks: &Mutex<super::TestHooks>, file: &ManagedFile) {
+        #[cfg(test)]
+        {
+            let mut hooks = hooks.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hook) = hooks.before_remove.as_mut() {
+                hook(file);
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = (hooks, file);
+        }
+    }
+
     /// Reject a target that is already observable as a symlink or another
     /// non-regular type before replacing it. The final rename itself does not
     /// follow the last component; this check closes the "replace the link"
@@ -528,6 +548,37 @@ mod platform {
             read_regular_file(&directory, file.name(), max_bytes)
         }
 
+        pub(crate) fn list_files(
+            &self,
+            directory: ManagedDirectory,
+            max_entries: usize,
+        ) -> io::Result<super::DirectoryListing> {
+            let directory_fd = self.resolve_directory(directory)?;
+            let entries = Dir::read_from(&directory_fd).map_err(io::Error::from)?;
+            let mut names = Vec::new();
+            let mut visited = 0;
+            let mut complete = true;
+            for entry in entries {
+                let entry = entry.map_err(io::Error::from)?;
+                let name = entry.file_name().to_bytes();
+                if name == b"." || name == b".." {
+                    continue;
+                }
+                if visited == max_entries {
+                    complete = false;
+                    break;
+                }
+                visited += 1;
+                if let Ok(name) = std::str::from_utf8(name) {
+                    names.push(name.to_owned());
+                }
+            }
+            // Reject a changed root/directory binding before returning names.
+            self.verify_directory(directory)?;
+            names.sort();
+            Ok(super::DirectoryListing { names, complete })
+        }
+
         pub(crate) fn exists(&self, file: &ManagedFile) -> bool {
             let Ok(directory) = self.resolve_directory(file.directory()) else {
                 return false;
@@ -538,6 +589,119 @@ mod platform {
                     .unwrap_or(false),
                 Err(_) => false,
             }
+        }
+
+        /// Single-writer project deletion. All reads/unlinks stay relative to
+        /// the anchored Projects FD; links and changed bytes are rejected.
+        /// As with replace, an external last-component exchange after the final
+        /// check is outside the in-process single-writer guarantee.
+        pub(crate) fn remove_document(
+            &self,
+            file: &ManagedFile,
+            expected: Option<&[u8]>,
+        ) -> Result<(), AtomicWriteError> {
+            if file.directory() != ManagedDirectory::Projects
+                || !file.name().ends_with(".drawcanvas")
+            {
+                return Err(invalid_input("只能删除受管画布文件").into());
+            }
+            let directory = self.resolve_directory(ManagedDirectory::Projects)?;
+            run_before_remove(&self.hooks, file);
+            self.verify_directory(ManagedDirectory::Projects)?;
+            match expected {
+                Some(expected) => {
+                    let fd = openat(&directory, file.name(), file_read_flags(), Mode::empty())
+                        .map_err(open_error)?;
+                    let before = fstat(&fd).map_err(io::Error::from)?;
+                    if !FileType::from_raw_mode(before.st_mode).is_file() {
+                        return Err(invalid_input("项目目标不是普通文件").into());
+                    }
+                    let bytes = read_regular_file(&directory, file.name(), expected.len() as u64)?;
+                    let after = statat(&directory, file.name(), AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(io::Error::from)?;
+                    if bytes != expected
+                        || stat_id(&before) != stat_id(&after)
+                        || before.st_size != after.st_size
+                        || before.st_mtime != after.st_mtime
+                        || before.st_mtime_nsec != after.st_mtime_nsec
+                    {
+                        return Err(invalid_input("项目文件已变化，请重新确认").into());
+                    }
+                    self.verify_directory(ManagedDirectory::Projects)?;
+                    unlinkat(&directory, file.name(), AtFlags::empty()).map_err(io::Error::from)?;
+                }
+                None => match statat(&directory, file.name(), AtFlags::SYMLINK_NOFOLLOW) {
+                    Err(Errno::NOENT) => {}
+                    Err(error) => return Err(AtomicWriteError::BeforeReplace(error.into())),
+                    Ok(_) => return Err(invalid_input("项目文件已重新出现，请重新确认").into()),
+                },
+            }
+            fsync(&directory)
+                .map_err(io::Error::from)
+                .and_then(|()| self.verify_directory(ManagedDirectory::Projects))
+                .map_err(AtomicWriteError::AfterReplace)
+        }
+
+        /// Write only the explicitly selected external document. Every parent
+        /// is opened without following links; managed data is excluded by
+        /// directory identity, including case aliases on macOS.
+        pub(crate) fn export_document(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+        ) -> Result<(), AtomicWriteError> {
+            let names = path_components(path)?;
+            let name = names
+                .last()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| invalid_input("导出文件名无效"))?;
+            validate_component(name)?;
+            let parents = &names[..names.len() - 1];
+            let resolve = || -> io::Result<OwnedFd> {
+                self.verify_directory(ManagedDirectory::Root)?;
+                let mut directory =
+                    open("/", directory_flags(), Mode::empty()).map_err(open_error)?;
+                for component in parents {
+                    directory = openat(
+                        &directory,
+                        component.as_os_str(),
+                        directory_flags(),
+                        Mode::empty(),
+                    )
+                    .map_err(open_error)?;
+                    let identity = fd_id(&directory)?;
+                    if identity == self.root_id
+                        || self.directories.values().any(|id| *id == identity)
+                    {
+                        return Err(invalid_input("请选择数据目录之外的导出位置"));
+                    }
+                }
+                Ok(directory)
+            };
+            let directory = resolve()?;
+            let identity = fd_id(&directory)?;
+            let verify = || -> io::Result<()> {
+                if fd_id(&resolve()?)? != identity {
+                    return Err(invalid_input("导出目录绑定已变化"));
+                }
+                Ok(())
+            };
+            let (temp_name, temp_fd) = create_temp(&directory, &self.temp_counter)?;
+            let preparation = fill_temp(temp_fd, bytes, WritePolicy::DURABLE)
+                .and_then(|()| verify())
+                .and_then(|()| ensure_replaceable(&directory, name));
+            if let Err(error) = preparation {
+                unlink_temp(&directory, &temp_name);
+                return Err(AtomicWriteError::BeforeReplace(error));
+            }
+            if let Err(error) = renameat(&directory, temp_name.as_str(), &directory, name) {
+                unlink_temp(&directory, &temp_name);
+                return Err(AtomicWriteError::BeforeReplace(error.into()));
+            }
+            fsync(&directory)
+                .map_err(io::Error::from)
+                .and_then(|()| verify())
+                .map_err(AtomicWriteError::AfterReplace)
         }
 
         pub(crate) fn write_atomic(
@@ -718,6 +882,30 @@ mod platform {
 
     impl ManagedRoot {
         pub(crate) fn open(_layout: &NativeLayout) -> io::Result<Self> {
+            Err(unsupported())
+        }
+
+        pub(crate) fn remove_document(
+            &self,
+            _file: &ManagedFile,
+            _expected: Option<&[u8]>,
+        ) -> Result<(), AtomicWriteError> {
+            Err(AtomicWriteError::BeforeReplace(unsupported()))
+        }
+
+        pub(crate) fn export_document(
+            &self,
+            _path: &Path,
+            _bytes: &[u8],
+        ) -> Result<(), AtomicWriteError> {
+            Err(AtomicWriteError::BeforeReplace(unsupported()))
+        }
+
+        pub(crate) fn list_files(
+            &self,
+            _directory: super::ManagedDirectory,
+            _max_entries: usize,
+        ) -> io::Result<super::DirectoryListing> {
             Err(unsupported())
         }
 

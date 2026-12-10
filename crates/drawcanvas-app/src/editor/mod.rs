@@ -11,8 +11,10 @@ pub mod commands;
 pub mod core_backend;
 pub mod flow;
 pub mod generation;
+mod input_frame;
 pub mod model;
 pub mod model_panel;
+mod recent_projects;
 pub mod scene;
 mod view;
 

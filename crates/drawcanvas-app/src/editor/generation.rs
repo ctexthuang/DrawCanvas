@@ -153,11 +153,11 @@ pub(crate) struct ModelChoice {
     pub available: bool,
 }
 
-const UNSUPPORTED_SOURCE_TYPES: [&str; 4] = ["chat", "storyboard", "shot-list", "reference-folder"];
+const UNSUPPORTED_SOURCE_TYPES: [&str; 3] = ["chat", "storyboard", "shot-list"];
 
 /// Resolves the single business prompt exactly as the original generate path:
 /// connected prompt text first, then the first document prompt; connected
-/// chat/storyboard/shot-list/reference-folder are refused before any node is
+/// chat/storyboard/shot-list are refused before any node is
 /// created instead of silently picking another source.
 pub(crate) fn resolve_prompt(scene: &Scene, source: &str) -> Result<String, String> {
     let connected_ids: Vec<&str> = scene
@@ -222,31 +222,46 @@ pub(crate) fn resolve_prompt(scene: &Scene, source: &str) -> Result<String, Stri
 /// Connected image nodes with media, in document node order; empty result
 /// placeholders are skipped (never fabricated as references).
 pub(crate) fn reference_images(scene: &Scene, source: &str) -> Vec<ReferenceImage> {
-    let connected: Vec<&str> = scene
-        .connections
-        .iter()
-        .filter(|connection| connection.to == source)
-        .map(|connection| connection.from.as_str())
-        .collect();
-    scene
-        .nodes
-        .iter()
-        .filter(|node| node.type_key == "image" && connected.contains(&node.id.as_str()))
-        .filter_map(|node| {
-            let file_name = node.image_file.clone()?;
-            let connection_id = scene
-                .connections
-                .iter()
-                .find(|connection| connection.from == node.id && connection.to == source)?
-                .id
-                .clone();
-            Some(ReferenceImage {
-                node_id: node.id.clone(),
-                file_name,
-                connection_id,
-            })
-        })
-        .collect()
+    let mut references = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for node in &scene.nodes {
+        let Some(connection) = scene
+            .connections
+            .iter()
+            .find(|edge| edge.from == node.id && edge.to == source)
+        else {
+            continue;
+        };
+        let mut names = Vec::new();
+        if node.type_key == "image" {
+            names.extend(node.image_file.iter().cloned());
+        } else if node.type_key == "reference-folder" {
+            names.extend(node.image_files.iter().cloned());
+            for image in &scene.nodes {
+                if image.type_key == "image"
+                    && scene
+                        .connections
+                        .iter()
+                        .any(|edge| edge.from == image.id && edge.to == node.id)
+                {
+                    names.extend(image.image_file.iter().cloned());
+                }
+            }
+        }
+        for file_name in names {
+            if seen.insert(file_name.clone()) {
+                references.push(ReferenceImage {
+                    node_id: node.id.clone(),
+                    file_name,
+                    connection_id: connection.id.clone(),
+                });
+                if references.len() == 16 {
+                    return references;
+                }
+            }
+        }
+    }
+    references
 }
 
 /// Enabled image models from the confirmed U13 snapshot, in config order.
@@ -597,6 +612,8 @@ mod tests {
             rect: Rect::new(0.0, 0.0, 272.0, 199.0),
             text: text.map(str::to_owned),
             image_file: image.map(str::to_owned),
+            image_files: Vec::new(),
+            collapsed: false,
             color: None,
             subtitle: None,
             model_key: None,
@@ -722,7 +739,7 @@ mod tests {
         );
         assert!(resolve_prompt(&multiple, "g").unwrap_err().contains("多个"));
 
-        for kind in ["chat", "storyboard", "shot-list", "reference-folder"] {
+        for kind in ["chat", "storyboard", "shot-list"] {
             let unsupported = scene(
                 vec![
                     source.clone(),
@@ -734,6 +751,56 @@ mod tests {
             let error = resolve_prompt(&unsupported, "g").unwrap_err();
             assert!(error.contains(kind), "error must name {kind}: {error}");
         }
+    }
+
+    #[test]
+    fn folder_references_include_stored_and_connected_images_deduplicate_and_cap_at_sixteen() {
+        let mut folder = node("folder", "reference-folder", None, None);
+        folder.image_files = (0..18).map(|i| format!("f{i}.png")).collect();
+        let original = scene(
+            vec![
+                node("p", "prompt", Some("prompt"), None),
+                node("a", "image", None, Some("f1.png")),
+                folder.clone(),
+                node("incoming", "image", None, Some("incoming.png")),
+                node("g", "generator", None, None),
+            ],
+            vec![
+                edge("p-g", "p", "g"),
+                edge("a-g", "a", "g"),
+                edge("f-g", "folder", "g"),
+                edge("i-f", "incoming", "folder"),
+            ],
+        );
+        assert_eq!(resolve_prompt(&original, "g").unwrap(), "prompt");
+        let capped = reference_images(&original, "g");
+        assert_eq!(capped.len(), 16);
+        assert_eq!(capped[0].file_name, "f1.png");
+        assert_eq!(capped[1].file_name, "f0.png");
+        assert_eq!(capped[15].file_name, "f15.png");
+        folder.image_files = vec!["f1.png".into(), "stored.png".into()];
+        let uncapped = scene(
+            vec![
+                node("a", "image", None, Some("f1.png")),
+                folder,
+                node("incoming", "image", None, Some("incoming.png")),
+            ],
+            vec![
+                edge("a-g", "a", "g"),
+                edge("f-g", "folder", "g"),
+                edge("i-f", "incoming", "folder"),
+            ],
+        );
+        let references = reference_images(&uncapped, "g");
+        assert_eq!(
+            references
+                .iter()
+                .map(|r| r.file_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["f1.png", "stored.png", "incoming.png"]
+        );
+        assert_eq!(references[2].node_id, "folder");
+        assert_eq!(references[2].connection_id, "f-g");
     }
 
     #[test]

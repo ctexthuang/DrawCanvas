@@ -8,12 +8,25 @@
 //! handle cannot be constructed, and reports `NotConnected` so the UI shows an
 //! honest "后端未接入" instead of a fake success.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::canvas::geometry::Point;
 use crate::canvas::view::{CanvasIntent, NodeMove};
 
 use super::model::{BackendEvent, ModelConfigWrite};
+
+pub(crate) const MAX_FOLDER_IMAGES: usize = 50;
+
+pub(crate) fn is_importable_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp"
+            )
+        })
+}
 
 /// Source of a document candidate that is prepared before the current canvas
 /// is touched. `New` carries the requested name; `Import` the picked file.
@@ -21,6 +34,7 @@ use super::model::{BackendEvent, ModelConfigWrite};
 pub enum PrepareSource {
     New { name: Option<String> },
     Import { source: PathBuf },
+    Managed { document_id: String },
 }
 
 /// One requested result image for the visible generator entry (B1a-II fills
@@ -38,9 +52,28 @@ pub struct GenerationRow {
     pub size: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderImageAction {
+    Earlier,
+    Later,
+    Remove,
+}
+
 /// One user-level request produced by the editor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditorCommand {
+    ListDocuments,
+    RecordDocumentAccess {
+        document_id: String,
+        opened: bool,
+    },
+    DeleteDocument {
+        document_id: String,
+        file_sha256: String,
+        external_sha256: Option<String>,
+        expected_revision: Option<u64>,
+        confirm_absence: bool,
+    },
     /// Kept for the core worker's create path and its regression chains; the
     /// UI now goes through `PrepareDocument`/`AdoptCandidate`.
     #[allow(dead_code)]
@@ -82,6 +115,17 @@ pub enum EditorCommand {
         source: PathBuf,
         at: Point,
     },
+    /// Import media on the worker, then append in one graph/history operation.
+    ImportFolderImages {
+        node: String,
+        expected_files: Vec<String>,
+        sources: Vec<PathBuf>,
+    },
+    ImportImageNode {
+        node: String,
+        expected_file: Option<String>,
+        sources: Vec<PathBuf>,
+    },
     /// Adds one minimal node (prompt/note/generator) at a world position.
     /// The adapter supplies the React defaults; core assigns the node id.
     AddNode {
@@ -103,6 +147,9 @@ pub enum EditorCommand {
         x: f64,
         y: f64,
         zoom: f64,
+    },
+    ExportDocument {
+        target: PathBuf,
     },
     Close {
         discard_changes: bool,
@@ -148,6 +195,29 @@ pub enum EditorCommand {
         x: f64,
         y: f64,
         zoom: f64,
+    },
+    MoveGraphHistory {
+        redo: bool,
+    },
+    CopyNodes {
+        nodes: Vec<String>,
+    },
+    GroupImages {
+        nodes: Vec<String>,
+    },
+    SetFolderCollapsed {
+        node: String,
+        collapsed: bool,
+    },
+    EditFolderImage {
+        node: String,
+        expected_files: Vec<String>,
+        index: usize,
+        action: FolderImageAction,
+    },
+    PasteNodes {
+        marker: String,
+        at: Point,
     },
     /// App-private task commands (§A). They carry only user intent; the worker
     /// captures the current document/epoch and applies the core U9–U12 rules.
@@ -251,6 +321,9 @@ impl EditorCommand {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
+            Self::ListDocuments => "读取最近项目",
+            Self::RecordDocumentAccess { .. } => "保存最近访问记录",
+            Self::DeleteDocument { .. } => "删除项目",
             Self::PrepareDocument { .. } => "准备画布候选",
             Self::AdoptCandidate { .. } => "采用画布候选",
             Self::ReleaseCandidate { .. } => "释放画布候选",
@@ -260,10 +333,13 @@ impl EditorCommand {
             Self::SetModelConfig { .. } => "保存模型配置",
             Self::ReadImage { .. } => "读取图片",
             Self::ImportImage { .. } => "导入图片",
+            Self::ImportFolderImages { .. } => "添加参考图",
+            Self::ImportImageNode { .. } => "导入节点图片",
             Self::AddNode { .. } => "添加节点",
             Self::Disconnect { .. } => "断开连线",
             Self::OpenDocument { .. } => "打开",
             Self::Save { .. } => "保存",
+            Self::ExportDocument { .. } => "保存文件",
             Self::Close { .. } => "关闭",
             Self::MoveNode { .. } => "移动节点",
             Self::MoveNodes { .. } => "移动节点组",
@@ -273,6 +349,29 @@ impl EditorCommand {
             Self::Connect { .. } => "连线",
             Self::DeleteNodes { .. } => "删除节点",
             Self::SetViewport { .. } => "平移画布",
+            Self::MoveGraphHistory { redo: false } => "撤销",
+            Self::MoveGraphHistory { redo: true } => "重做",
+            Self::CopyNodes { .. } => "复制节点",
+            Self::GroupImages { .. } => "组成参考图文件夹",
+            Self::SetFolderCollapsed {
+                collapsed: true, ..
+            } => "折叠参考图文件夹",
+            Self::SetFolderCollapsed {
+                collapsed: false, ..
+            } => "展开参考图文件夹",
+            Self::PasteNodes { .. } => "粘贴节点",
+            Self::EditFolderImage {
+                action: FolderImageAction::Earlier,
+                ..
+            } => "前移参考图",
+            Self::EditFolderImage {
+                action: FolderImageAction::Later,
+                ..
+            } => "后移参考图",
+            Self::EditFolderImage {
+                action: FolderImageAction::Remove,
+                ..
+            } => "移出参考图",
             Self::SubmitImageTask { .. } => "提交图片任务",
             Self::CancelTask { .. } => "取消任务",
             Self::RepairTaskRegistration { .. } => "修复任务登记",

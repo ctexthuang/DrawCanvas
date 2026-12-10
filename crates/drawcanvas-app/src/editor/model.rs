@@ -24,6 +24,7 @@ pub fn default_node_size(type_key: &str, collapsed: bool) -> (f32, f32) {
         "note" => (272.0, 162.0),
         "chat" => (272.0, 400.0),
         "video" => (310.0, 438.0),
+        "video-reference" => (340.0, 370.0),
         "audio" => (310.0, 370.0),
         _ => (272.0, 199.0),
     }
@@ -48,6 +49,8 @@ pub struct NodeView {
     pub color: Option<String>,
     /// Managed image name when present (never a local path).
     pub image_file: Option<String>,
+    pub image_files: Vec<String>,
+    pub collapsed: bool,
     /// Generator fields read from the typed contract, never from `extra`.
     pub model_key: Option<String>,
     pub image_size: Option<String>,
@@ -71,6 +74,8 @@ pub struct SessionView {
     pub save_warning: bool,
     pub last_confirmed_revision: Option<u64>,
     pub last_replaced_revision: Option<u64>,
+    pub undo_depth: u8,
+    pub redo_depth: u8,
 }
 
 /// Everything the close path must consider before submitting `close_document`.
@@ -526,12 +531,52 @@ pub struct GenerationBatchResult {
     pub document_error: Option<TaskFailureView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentProjectView {
+    pub document_id: String,
+    pub file_sha256: String,
+    pub external_sha256: Option<String>,
+    pub external_file: bool,
+    pub name: String,
+    pub updated_at: String,
+    pub updated_at_millis: Option<i64>,
+    pub node_count: usize,
+    pub colors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentDocumentsView {
+    pub projects: Vec<RecentProjectView>,
+    pub readable_count: usize,
+    pub unreadable_count: usize,
+    pub complete: bool,
+    pub access_warning: Option<String>,
+}
+
 /// The outcome of one queued command, tagged with its request id so late
 /// results can be matched to the save ticket that started them.
 #[derive(Debug)]
 pub enum BackendResult {
+    GraphCopied {
+        marker: String,
+        count: usize,
+    },
+    DocumentAccessRecorded {
+        document_id: String,
+        durability: DurabilityView,
+    },
+    DocumentDeleted {
+        document_id: String,
+        session_closed: bool,
+        durability: DurabilityView,
+    },
+    DocumentsListed {
+        listing: RecentDocumentsView,
+    },
     /// A document was created, imported or opened.
-    Opened { document: DocumentView },
+    Opened {
+        document: DocumentView,
+    },
     /// One graph operation was applied; `document` is the new body.
     GraphApplied {
         document: DocumentView,
@@ -542,12 +587,21 @@ pub enum BackendResult {
         affected: Vec<String>,
     },
     /// A save finished; the UI branches on the outcome kind.
-    Saved { save: SaveView },
+    Saved {
+        save: SaveView,
+    },
+    DocumentExported {
+        durability: DurabilityView,
+    },
     /// The session was closed.
-    Closed { document_id: String },
+    Closed {
+        document_id: String,
+    },
     /// One task command finished; the authoritative document/tasks refresh
     /// travels with it (the operation error is separate from refresh errors).
-    TasksUpdated { update: Box<TaskUpdateView> },
+    TasksUpdated {
+        update: Box<TaskUpdateView>,
+    },
     /// A not-yet-displayed document candidate was prepared in its own core
     /// session. The current session and its epoch are unchanged.
     CandidatePrepared {
@@ -559,6 +613,12 @@ pub enum BackendResult {
     CandidateReleased {
         intent_id: u64,
         candidate_id: String,
+    },
+    /// A file-picker duplicate reused the current session without resetting
+    /// document widgets, drafts, viewport or the session epoch.
+    CurrentDocumentReused {
+        intent_id: u64,
+        document_id: String,
     },
     /// One managed image was read by the core and is ready to paint.
     ImageLoaded {
@@ -572,17 +632,28 @@ pub enum BackendResult {
         message: String,
     },
     /// U13 model configuration snapshot.
-    ModelConfigLoaded { config: ModelConfigView },
+    ModelConfigLoaded {
+        config: ModelConfigView,
+    },
     /// Read-only model catalog projection (adapters and built-in templates).
-    ModelCatalogLoaded { catalog: CatalogSnapshotView },
+    ModelCatalogLoaded {
+        catalog: CatalogSnapshotView,
+    },
     /// U14 write outcome; the panel then re-fetches U13 for readiness.
-    ModelConfigSaved { saved: ModelConfigSaved },
+    ModelConfigSaved {
+        saved: ModelConfigSaved,
+    },
     /// B1a-I: partial facts of one generation-batch creation. The editor does
     /// not adopt this yet; B1a-II attaches the visible entry and submission.
     #[allow(dead_code, reason = "B1a-II adopts the batch result in the editor")]
-    GenerationBatchCreated { batch: Box<GenerationBatchResult> },
+    GenerationBatchCreated {
+        batch: Box<GenerationBatchResult>,
+    },
     /// The command was rejected or failed; `code` is the contract code.
-    Failed { code: String, message: String },
+    Failed {
+        code: String,
+        message: String,
+    },
 }
 
 /// One event from the core worker back to the editor.

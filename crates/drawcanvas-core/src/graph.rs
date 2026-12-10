@@ -84,6 +84,246 @@ pub(crate) fn apply_operation(
             next.nodes.push(node);
             vec![id]
         }
+        GraphOperation::PasteNodes { selection, x, y } => {
+            if selection.nodes.is_empty()
+                || selection.nodes.len() > document::MAX_NODES.saturating_sub(next.nodes.len())
+                || selection.connections.len()
+                    > document::MAX_CONNECTIONS.saturating_sub(next.connections.len())
+                || !x.is_finite()
+                || !y.is_finite()
+            {
+                return Err(invalid_input(
+                    "粘贴需要有效坐标，且不能超过 500 个节点或 1000 条连线",
+                ));
+            }
+            let mut source = document.clone();
+            source.nodes = selection.nodes;
+            source.connections = selection.connections;
+            // Match main: copied nodes keep content/media, but lose batch identity.
+            for node in &mut source.nodes {
+                node.generation_batch_id = None;
+                node.generation_batch_index = None;
+            }
+            document::validate_document(&source, catalog)
+                .map_err(|_| invalid_input("复制的节点或内部连线无效"))?;
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for node in &source.nodes {
+                let (width, height) = node_dimensions(node);
+                min_x = min_x.min(node.x);
+                min_y = min_y.min(node.y);
+                max_x = max_x.max(node.x + width);
+                max_y = max_y.max(node.y + height);
+            }
+            let dx = x - min_x - (max_x - min_x).max(1.0) / 2.0;
+            let dy = y - min_y - (max_y - min_y).max(1.0) / 2.0;
+            let mut ids = BTreeMap::new();
+            let mut affected = Vec::new();
+            for mut node in source.nodes {
+                let id = format!("{}-{}", node_type_slug(node.node_type), Uuid::new_v4());
+                ids.insert(node.id.clone(), id.clone());
+                node.id = id.clone();
+                // JavaScript Math.round ties toward +infinity, including negatives.
+                node.x = (node.x + dx + 0.5).floor();
+                node.y = (node.y + dy + 0.5).floor();
+                next.nodes.push(node);
+                affected.push(id);
+            }
+            for edge in source.connections {
+                let (Some(from), Some(to)) = (ids.get(&edge.from), ids.get(&edge.to)) else {
+                    return Err(invalid_input("复制的连线必须位于所选节点之间"));
+                };
+                if let Err(reason) = validate_connection(&next, from, to) {
+                    return Err(invalid_input(connection_reason_text(reason)));
+                }
+                next.connections.push(CanvasConnection {
+                    id: format!("connection-{}", Uuid::new_v4()),
+                    from: from.clone(),
+                    to: to.clone(),
+                    extra: Default::default(),
+                });
+            }
+            affected
+        }
+        GraphOperation::GroupImages { node_ids } => {
+            let ids: BTreeSet<_> = node_ids.iter().cloned().collect();
+            if ids.len() < 2 || ids.len() > document::MAX_NODES || ids.len() != node_ids.len() {
+                return Err(invalid_input("请先选中至少 2 张图片，节点不能重复"));
+            }
+            let selected: Vec<_> = document
+                .nodes
+                .iter()
+                .filter(|node| ids.contains(&node.id))
+                .collect();
+            if selected.len() != ids.len() {
+                return Err(invalid_input("所选图片节点已不存在，请重新选择"));
+            }
+            if selected
+                .iter()
+                .any(|node| node.node_type != CanvasNodeType::Image)
+            {
+                return Err(invalid_input("只能将图片节点组成参考图文件夹"));
+            }
+            let mut names = Vec::new();
+            let mut seen = BTreeSet::new();
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            );
+            for node in &selected {
+                let Some(file) = &node.image_file_name else {
+                    return Err(invalid_input("请等待图片生成或导入完成后再组成文件夹"));
+                };
+                if matches!(
+                    node.generation_status,
+                    Some(
+                        crate::api::CanvasGenerationStatus::Queued
+                            | crate::api::CanvasGenerationStatus::Generating
+                    )
+                ) {
+                    return Err(invalid_input("请等待图片生成完成后再组成文件夹"));
+                }
+                if seen.insert(file.clone()) {
+                    names.push(file.clone());
+                }
+                let (width, height) = node_dimensions(node);
+                min_x = min_x.min(node.x);
+                min_y = min_y.min(node.y);
+                max_x = max_x.max(node.x + width);
+                max_y = max_y.max(node.y + height);
+            }
+            if names.len() < 2 {
+                return Err(invalid_input("至少需要 2 张不同的图片才能组成文件夹"));
+            }
+            if names.len() > 50 {
+                return Err(invalid_input("一个参考图文件夹最多包含 50 张图片"));
+            }
+            let mut targets = Vec::new();
+            for edge in &document.connections {
+                if ids.contains(&edge.from)
+                    && document.nodes.iter().any(|node| {
+                        node.id == edge.to
+                            && matches!(
+                                node.node_type,
+                                CanvasNodeType::Generator
+                                    | CanvasNodeType::Compositor
+                                    | CanvasNodeType::Video
+                            )
+                    })
+                    && !targets.contains(&edge.to)
+                {
+                    targets.push(edge.to.clone());
+                }
+            }
+            let folder_id = format!("reference-folder-{}", Uuid::new_v4());
+            let number = document
+                .nodes
+                .iter()
+                .filter(|node| node.node_type == CanvasNodeType::ReferenceFolder)
+                .count()
+                + 1;
+            let mut folder = document::empty_node(
+                CanvasNodeType::ReferenceFolder,
+                folder_id.clone(),
+                format!("参考图文件夹 {number}"),
+                (min_x + ((max_x - min_x).max(1.0) - 328.0) / 2.0 + 0.5).floor(),
+                (min_y + ((max_y - min_y).max(1.0) - 372.0) / 2.0 + 0.5).floor(),
+            );
+            folder.subtitle = Some(format!("{} 张参考图", names.len()));
+            folder.color = Some("#38bdf8".into());
+            folder.image_file_names = Some(names);
+            next.nodes.retain(|node| !ids.contains(&node.id));
+            next.connections
+                .retain(|edge| !ids.contains(&edge.from) && !ids.contains(&edge.to));
+            next.nodes.push(folder);
+            for to in targets {
+                if let Err(reason) = validate_connection(&next, &folder_id, &to) {
+                    return Err(invalid_input(connection_reason_text(reason)));
+                }
+                next.connections.push(CanvasConnection {
+                    id: format!("connection-{}", Uuid::new_v4()),
+                    from: folder_id.clone(),
+                    to,
+                    extra: Default::default(),
+                });
+            }
+            vec![folder_id]
+        }
+        GraphOperation::ImportImagesIntoNode { node_id, images } => {
+            if images.is_empty() || images.len() > 50 {
+                return Err(invalid_input("每次导入需要 1 至 50 张图片"));
+            }
+            let Some(index) = next.nodes.iter().position(|node| node.id == node_id) else {
+                return Err(invalid_input("图片节点不存在"));
+            };
+            let target = &next.nodes[index];
+            if target.node_type != CanvasNodeType::Image
+                || matches!(
+                    target.generation_status,
+                    Some(
+                        crate::api::CanvasGenerationStatus::Queued
+                            | crate::api::CanvasGenerationStatus::Generating
+                    )
+                )
+            {
+                return Err(invalid_input("目标必须是已停止生成的图片节点"));
+            }
+            for image in &images {
+                if image.title.trim().is_empty()
+                    || image.title.encode_utf16().count() > 200
+                    || !matches!(
+                        crate::media::validate_media_file_name(&image.file_name),
+                        Ok(crate::media::MediaKind::Image)
+                    )
+                {
+                    return Err(invalid_input("导入图片的名称或受管文件名无效"));
+                }
+                if !media_exists(&image.file_name) {
+                    return Err(invalid_file("新增媒体引用不存在"));
+                }
+            }
+            let count = images
+                .len()
+                .min(document::MAX_NODES.saturating_sub(next.nodes.len()) + 1);
+            let (x, y) = (target.x, target.y);
+            let mut affected = vec![node_id];
+            for (offset, image) in images.into_iter().take(count).enumerate() {
+                if offset == 0 {
+                    let target = &mut next.nodes[index];
+                    target.title = image.title;
+                    target.subtitle = Some(String::from("本地参考图"));
+                    target.image_file_name = Some(image.file_name);
+                    target.generation_status = None;
+                    target.generation_error = None;
+                } else {
+                    let id = format!("image-{}", Uuid::new_v4());
+                    let mut node = document::empty_node(
+                        CanvasNodeType::Image,
+                        id.clone(),
+                        image.title,
+                        x,
+                        y + offset as f64 * 330.0,
+                    );
+                    node.subtitle = Some(String::from("本地参考图"));
+                    node.image_file_name = Some(image.file_name);
+                    node.color = Some(String::from("#23c8ff"));
+                    next.nodes.push(node);
+                    affected.push(id);
+                }
+            }
+            if next.nodes == document.nodes {
+                return Ok(GraphApply {
+                    document: next,
+                    affected_node_ids: Vec::new(),
+                    changed: false,
+                });
+            }
+            affected
+        }
         GraphOperation::UpdateNode { node_id, patch } => {
             let Some(node) = next.nodes.iter_mut().find(|node| node.id == node_id) else {
                 return Err(invalid_input("节点不存在"));
@@ -274,6 +514,32 @@ pub(crate) fn apply_operation(
     })
 }
 
+fn node_dimensions(node: &CanvasNode) -> (f64, f64) {
+    let (width, height) = match node.node_type {
+        CanvasNodeType::Prompt => (272.0, 199.0),
+        CanvasNodeType::Storyboard => (360.0, 500.0),
+        CanvasNodeType::ShotList => (380.0, 500.0),
+        CanvasNodeType::Generator => (272.0, 282.0),
+        CanvasNodeType::Compositor => (292.0, 370.0),
+        CanvasNodeType::Image => (292.0, 293.0),
+        CanvasNodeType::LayerSplit => (430.0, 580.0),
+        CanvasNodeType::ReferenceFolder => (
+            328.0,
+            if node.collapsed == Some(true) {
+                98.0
+            } else {
+                372.0
+            },
+        ),
+        CanvasNodeType::Note => (272.0, 162.0),
+        CanvasNodeType::Chat => (272.0, 400.0),
+        CanvasNodeType::Video => (310.0, 438.0),
+        CanvasNodeType::VideoReference => (340.0, 370.0),
+        CanvasNodeType::Audio => (310.0, 370.0),
+    };
+    (node.width.unwrap_or(width), node.height.unwrap_or(height))
+}
+
 fn apply_patch(node: &mut CanvasNode, patch: NodePatch) {
     if let Some(title) = patch.title {
         node.title = title;
@@ -311,6 +577,7 @@ fn apply_patch(node: &mut CanvasNode, patch: NodePatch) {
     apply_patch_value(&mut node.storyboard_shot_count, patch.storyboard_shot_count);
     apply_patch_value(&mut node.storyboard_shots, patch.storyboard_shots);
     apply_patch_value(&mut node.video_file_name, patch.video_file_name);
+    apply_patch_value(&mut node.video_analysis_prompt, patch.video_analysis_prompt);
     apply_patch_value(&mut node.video_prompt_id, patch.video_prompt_id);
     apply_patch_value(&mut node.video_duration, patch.video_duration);
     apply_patch_value(&mut node.video_resolution, patch.video_resolution);
@@ -474,6 +741,7 @@ fn allowed_target(node_type: CanvasNodeType) -> &'static [CanvasNodeType] {
             CanvasNodeType::Storyboard,
         ],
         CanvasNodeType::Video => &[CanvasNodeType::Image],
+        CanvasNodeType::VideoReference => &[CanvasNodeType::Prompt],
         CanvasNodeType::Audio => &[],
     }
 }
@@ -507,6 +775,7 @@ fn node_type_slug(node_type: CanvasNodeType) -> &'static str {
         CanvasNodeType::Note => "note",
         CanvasNodeType::Chat => "chat",
         CanvasNodeType::Video => "video",
+        CanvasNodeType::VideoReference => "video-reference",
         CanvasNodeType::Audio => "audio",
     }
 }
@@ -514,6 +783,557 @@ fn node_type_slug(node_type: CanvasNodeType) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn imported_image(index: u8) -> crate::api::ImportedImage {
+        crate::api::ImportedImage {
+            file_name: format!("{index:08x}-0000-4000-8000-000000000000.png"),
+            title: format!("图片 {index}"),
+        }
+    }
+
+    #[test]
+    fn image_import_keeps_target_fields_and_edges_and_places_other_images_below() {
+        let mut image = node(CanvasNodeType::Image, "i");
+        image.x = -12.5;
+        image.y = 11.25;
+        image.width = Some(380.0);
+        image.height = Some(310.0);
+        image.color = Some("#ffaa77".into());
+        image.image_file_name = Some(imported_image(9).file_name);
+        image.generation_status = Some(crate::api::CanvasGenerationStatus::Failed);
+        image.generation_error = Some("old failure".into());
+        image
+            .extra
+            .insert("future".into(), serde_json::json!({"keep":true}));
+        let mut doc = document(vec![image, node(CanvasNodeType::Generator, "g")]);
+        doc.connections.push(CanvasConnection {
+            id: "i-g".into(),
+            from: "i".into(),
+            to: "g".into(),
+            extra: Default::default(),
+        });
+        let original = doc.clone();
+        let result = apply_operation(
+            &doc,
+            GraphOperation::ImportImagesIntoNode {
+                node_id: "i".into(),
+                images: vec![imported_image(0), imported_image(1), imported_image(2)],
+            },
+            |_| true,
+            None,
+            "new",
+        )
+        .unwrap();
+        assert!(result.changed);
+        assert_eq!(result.affected_node_ids.len(), 3);
+        assert_eq!(result.affected_node_ids[0], "i");
+        let mut expected = original.nodes[0].clone();
+        expected.title = "图片 0".into();
+        expected.subtitle = Some("本地参考图".into());
+        expected.image_file_name = Some(imported_image(0).file_name);
+        expected.generation_status = None;
+        expected.generation_error = None;
+        assert_eq!(result.document.nodes[0], expected);
+        assert_eq!(result.document.nodes[1], original.nodes[1]);
+        assert_eq!(result.document.connections, original.connections);
+        assert_eq!(result.document.viewport, original.viewport);
+        for (offset, image) in result.document.nodes[2..].iter().enumerate() {
+            assert_eq!(
+                (image.x, image.y),
+                (-12.5, 11.25 + (offset + 1) as f64 * 330.0)
+            );
+            assert_eq!(image.width, None);
+            assert_eq!(image.height, None);
+            assert_eq!(image.color.as_deref(), Some("#23c8ff"));
+            assert_eq!(
+                image.image_file_name,
+                Some(imported_image(offset as u8 + 1).file_name)
+            );
+            assert!(image.id.starts_with("image-"));
+            assert_eq!(image.subtitle.as_deref(), Some("本地参考图"));
+            assert_eq!(image.generation_status, None);
+        }
+        let noop = apply_operation(
+            &result.document,
+            GraphOperation::ImportImagesIntoNode {
+                node_id: "i".into(),
+                images: vec![imported_image(0)],
+            },
+            |_| true,
+            None,
+            "later",
+        )
+        .unwrap();
+        assert!(!noop.changed);
+        assert_eq!(noop.document, result.document);
+        assert_eq!(doc, original);
+    }
+
+    #[test]
+    fn image_import_rejects_bad_metadata_missing_media_and_invalid_geometry_atomically() {
+        let doc = document(vec![
+            node(CanvasNodeType::Image, "i"),
+            node(CanvasNodeType::Note, "n"),
+        ]);
+        let mut bad_name = imported_image(0);
+        bad_name.file_name = "../source.png".into();
+        let mut wrong_kind = imported_image(0);
+        wrong_kind.file_name = wrong_kind.file_name.replace("png", "mp4");
+        let mut bad_title = imported_image(0);
+        bad_title.title = "x".repeat(201);
+        let mut empty_title = imported_image(0);
+        empty_title.title = " ".into();
+        for (target, images) in [
+            ("i", vec![]),
+            ("i", vec![imported_image(0); 51]),
+            ("missing", vec![imported_image(0)]),
+            ("n", vec![imported_image(0)]),
+            ("i", vec![bad_name]),
+            ("i", vec![wrong_kind]),
+            ("i", vec![bad_title]),
+            ("i", vec![empty_title]),
+        ] {
+            assert!(
+                apply_operation(
+                    &doc,
+                    GraphOperation::ImportImagesIntoNode {
+                        node_id: target.into(),
+                        images
+                    },
+                    |_| true,
+                    None,
+                    "new"
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            apply_operation(
+                &doc,
+                GraphOperation::ImportImagesIntoNode {
+                    node_id: "i".into(),
+                    images: vec![imported_image(0), imported_image(1)]
+                },
+                |name| name == imported_image(0).file_name,
+                None,
+                "new"
+            )
+            .is_err()
+        );
+        for status in [
+            crate::api::CanvasGenerationStatus::Queued,
+            crate::api::CanvasGenerationStatus::Generating,
+        ] {
+            let mut busy = doc.clone();
+            busy.nodes[0].generation_status = Some(status);
+            assert!(
+                apply_operation(
+                    &busy,
+                    GraphOperation::ImportImagesIntoNode {
+                        node_id: "i".into(),
+                        images: vec![imported_image(0)]
+                    },
+                    |_| true,
+                    None,
+                    "new"
+                )
+                .is_err()
+            );
+        }
+        let mut edge = doc.clone();
+        edge.nodes[0].y = 10_000_000.0;
+        assert!(
+            apply_operation(
+                &edge,
+                GraphOperation::ImportImagesIntoNode {
+                    node_id: "i".into(),
+                    images: vec![imported_image(0), imported_image(1)]
+                },
+                |_| true,
+                None,
+                "new"
+            )
+            .is_err()
+        );
+        assert_eq!(doc.nodes.len(), 2);
+        assert_eq!(doc.nodes[0].image_file_name, None);
+        let json = serde_json::json!({"kind":"import_images_into_node","nodeId":"i","images":[{"fileName":imported_image(0).file_name,"title":"image","sourcePath":"/unsafe/path"}]});
+        assert!(serde_json::from_value::<GraphOperation>(json).is_err());
+    }
+
+    #[test]
+    fn image_import_respects_five_hundred_nodes_while_reusing_the_target() {
+        let mut doc = document(vec![node(CanvasNodeType::Image, "i")]);
+        for i in 1..499 {
+            doc.nodes.push(node(CanvasNodeType::Note, &format!("n{i}")));
+        }
+        let imported = apply_operation(
+            &doc,
+            GraphOperation::ImportImagesIntoNode {
+                node_id: "i".into(),
+                images: (0..50).map(imported_image).collect(),
+            },
+            |_| true,
+            None,
+            "new",
+        )
+        .unwrap();
+        assert_eq!(imported.document.nodes.len(), 500);
+        assert_eq!(imported.affected_node_ids.len(), 2);
+        assert_eq!(
+            imported.document.nodes.last().unwrap().image_file_name,
+            Some(imported_image(1).file_name)
+        );
+        let full = apply_operation(
+            &imported.document,
+            GraphOperation::ImportImagesIntoNode {
+                node_id: "i".into(),
+                images: vec![imported_image(2), imported_image(3)],
+            },
+            |_| true,
+            None,
+            "later",
+        )
+        .unwrap();
+        assert_eq!(full.document.nodes.len(), 500);
+        assert_eq!(full.affected_node_ids, vec!["i"]);
+        assert_eq!(
+            full.document.nodes[0].image_file_name,
+            Some(imported_image(2).file_name)
+        );
+    }
+
+    #[test]
+    fn grouping_replaces_images_in_document_order_and_rewires_only_supported_targets() {
+        let mut images = Vec::new();
+        for (id, x, y, file) in [
+            ("a", 0.0, 0.0, "a.png"),
+            ("b", 400.0, 50.0, "b.png"),
+            ("c", 800.0, 100.0, "a.png"),
+        ] {
+            let mut image = node(CanvasNodeType::Image, id);
+            image.x = x;
+            image.y = y;
+            image.image_file_name = Some(file.into());
+            images.push(image);
+        }
+        let mut doc = document(images);
+        for (id, kind) in [
+            ("p", CanvasNodeType::Prompt),
+            ("g", CanvasNodeType::Generator),
+            ("comp", CanvasNodeType::Compositor),
+            ("v", CanvasNodeType::Video),
+            ("split", CanvasNodeType::LayerSplit),
+            ("old", CanvasNodeType::ReferenceFolder),
+        ] {
+            doc.nodes.push(node(kind, id));
+        }
+        for (id, from, to) in [
+            ("input", "p", "a"),
+            ("g1", "a", "g"),
+            ("g2", "b", "g"),
+            ("comp1", "b", "comp"),
+            ("v1", "c", "v"),
+            ("split1", "a", "split"),
+            ("keep", "p", "g"),
+        ] {
+            doc.connections.push(CanvasConnection {
+                id: id.into(),
+                from: from.into(),
+                to: to.into(),
+                extra: Default::default(),
+            });
+        }
+        let original = doc.clone();
+        let grouped = apply_operation(
+            &doc,
+            GraphOperation::GroupImages {
+                node_ids: vec!["c".into(), "a".into(), "b".into()],
+            },
+            |_| true,
+            None,
+            "2026-12-09T00:00:00.000Z",
+        )
+        .unwrap();
+        let folder = grouped.document.nodes.last().unwrap();
+        assert_eq!(folder.node_type, CanvasNodeType::ReferenceFolder);
+        assert_eq!(folder.title, "参考图文件夹 2");
+        assert_eq!(folder.subtitle.as_deref(), Some("2 张参考图"));
+        assert_eq!(
+            folder.image_file_names,
+            Some(vec!["a.png".into(), "b.png".into()])
+        );
+        assert_eq!((folder.x, folder.y), (382.0, 11.0));
+        assert_eq!(folder.color.as_deref(), Some("#38bdf8"));
+        assert_eq!(grouped.affected_node_ids, vec![folder.id.clone()]);
+        assert!(
+            grouped
+                .document
+                .nodes
+                .iter()
+                .all(|node| !["a", "b", "c"].contains(&node.id.as_str()))
+        );
+        assert_eq!(grouped.document.connections.len(), 4);
+        assert_eq!(grouped.document.connections[0], doc.connections[6]);
+        assert_eq!(
+            grouped
+                .document
+                .connections
+                .iter()
+                .skip(1)
+                .map(|edge| edge.to.as_str())
+                .collect::<Vec<_>>(),
+            vec!["g", "comp", "v"]
+        );
+        assert!(
+            grouped
+                .document
+                .connections
+                .iter()
+                .skip(1)
+                .all(|edge| edge.from == folder.id)
+        );
+        assert_eq!(grouped.document.viewport, doc.viewport);
+        assert_eq!(doc, original);
+    }
+
+    #[test]
+    fn grouping_rejects_invalid_selection_limits_pending_and_missing_media_atomically() {
+        let mut a = node(CanvasNodeType::Image, "a");
+        a.image_file_name = Some("a.png".into());
+        let mut b = node(CanvasNodeType::Image, "b");
+        b.image_file_name = Some("b.png".into());
+        let valid = document(vec![a.clone(), b.clone()]);
+        for ids in [
+            vec![],
+            vec!["a".into()],
+            vec!["a".into(), "a".into()],
+            vec!["a".into(), "unknown".into()],
+        ] {
+            assert!(
+                apply_operation(
+                    &valid,
+                    GraphOperation::GroupImages { node_ids: ids },
+                    |_| true,
+                    None,
+                    "now"
+                )
+                .is_err()
+            );
+        }
+        for kind in 0..5 {
+            let mut doc = valid.clone();
+            match kind {
+                0 => doc.nodes[1].node_type = CanvasNodeType::Note,
+                1 => doc.nodes[1].image_file_name = None,
+                2 => doc.nodes[1].image_file_name = Some("a.png".into()),
+                3 => {
+                    doc.nodes[1].generation_status =
+                        Some(crate::api::CanvasGenerationStatus::Generating)
+                }
+                _ => {
+                    doc.nodes = (0..51)
+                        .map(|i| {
+                            let mut n = a.clone();
+                            n.id = format!("i{i}");
+                            n.image_file_name = Some(format!("i{i}.png"));
+                            n
+                        })
+                        .collect();
+                }
+            }
+            let original = doc.clone();
+            assert!(
+                apply_operation(
+                    &doc,
+                    GraphOperation::GroupImages {
+                        node_ids: doc.nodes.iter().map(|node| node.id.clone()).collect()
+                    },
+                    |_| true,
+                    None,
+                    "now"
+                )
+                .is_err()
+            );
+            assert_eq!(doc, original);
+        }
+        assert!(
+            apply_operation(
+                &valid,
+                GraphOperation::GroupImages {
+                    node_ids: vec!["a".into(), "b".into()]
+                },
+                |_| false,
+                None,
+                "now"
+            )
+            .is_err()
+        );
+        let mut boundary = valid.clone();
+        boundary.nodes = (0..50)
+            .map(|i| {
+                let mut n = a.clone();
+                n.id = format!("i{i}");
+                n.image_file_name = Some(format!("i{i}.png"));
+                n
+            })
+            .collect();
+        assert!(
+            apply_operation(
+                &boundary,
+                GraphOperation::GroupImages {
+                    node_ids: boundary.nodes.iter().map(|n| n.id.clone()).collect()
+                },
+                |_| true,
+                None,
+                "2026-12-09T00:00:00.000Z"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn paste_centers_custom_dimensions_and_collapsed_folders_with_js_rounding() {
+        let mut folder = node(CanvasNodeType::ReferenceFolder, "folder");
+        folder.x = 0.0;
+        folder.y = 0.0;
+        folder.collapsed = Some(true);
+        let mut note = node(CanvasNodeType::Note, "note");
+        note.x = 100.0;
+        note.y = 0.0;
+        note.width = Some(273.0);
+        note.height = Some(163.0);
+        let target = document(vec![]);
+        let pasted = apply_operation(
+            &target,
+            GraphOperation::PasteNodes {
+                selection: crate::api::GraphSelection {
+                    marker: "test".into(),
+                    nodes: vec![folder, note],
+                    connections: vec![],
+                },
+                x: 0.0,
+                y: 0.0,
+            },
+            |_| true,
+            None,
+            "2026-12-09T00:00:00.000Z",
+        )
+        .unwrap();
+        assert_eq!(
+            (pasted.document.nodes[0].x, pasted.document.nodes[0].y),
+            (-186.0, -81.0)
+        );
+        assert_eq!(
+            (pasted.document.nodes[1].x, pasted.document.nodes[1].y),
+            (-86.0, -81.0)
+        );
+        assert_eq!(pasted.document.nodes[0].height, None);
+        assert_eq!(pasted.document.nodes[0].collapsed, Some(true));
+        // A collapsed folder alone centers using 98px, not its expanded 372px.
+        let folder = pasted.document.nodes[0].clone();
+        let single = apply_operation(
+            &target,
+            GraphOperation::PasteNodes {
+                selection: crate::api::GraphSelection {
+                    marker: "test".into(),
+                    nodes: vec![folder],
+                    connections: vec![],
+                },
+                x: 0.0,
+                y: 0.0,
+            },
+            |_| true,
+            None,
+            "2026-12-09T00:00:00.000Z",
+        )
+        .unwrap();
+        assert_eq!(
+            (single.document.nodes[0].x, single.document.nodes[0].y),
+            (-164.0, -49.0)
+        );
+    }
+
+    #[test]
+    fn video_reference_connects_only_to_prompt_and_keeps_analysis_when_patched() {
+        let parsed = document::parse_document(
+            include_bytes!("../tests/fixtures/main-v0.0.10-canvas.json"),
+            None,
+            None,
+            "now",
+        )
+        .unwrap();
+        let mut doc = parsed.document;
+        doc.connections.clear();
+        assert_eq!(
+            validate_connection(&doc, "main-video-reference", "main-prompt"),
+            Ok(())
+        );
+        for target in doc.nodes.iter().filter(|node| {
+            !matches!(
+                node.node_type,
+                CanvasNodeType::Prompt | CanvasNodeType::VideoReference
+            )
+        }) {
+            assert_eq!(
+                validate_connection(&doc, "main-video-reference", &target.id),
+                Err(ConnectionReason::TypeNotAllowed)
+            );
+        }
+        let changed = apply_operation(
+            &doc,
+            GraphOperation::UpdateNode {
+                node_id: "main-video-reference".into(),
+                patch: NodePatch {
+                    video_analysis_prompt: Patch::Set("新镜头提示词".into()),
+                    ..Default::default()
+                },
+            },
+            |_| true,
+            None,
+            "later",
+        )
+        .unwrap();
+        let reference = changed
+            .document
+            .nodes
+            .iter()
+            .find(|node| node.id == "main-video-reference")
+            .unwrap();
+        assert_eq!(
+            reference.video_analysis_prompt.as_deref(),
+            Some("新镜头提示词")
+        );
+        assert_eq!(
+            reference.video_file_name.as_deref(),
+            Some("main-reference.webm")
+        );
+        assert_eq!(reference.extra["futureNode"]["kept"], true);
+        let cleared = apply_operation(
+            &changed.document,
+            GraphOperation::UpdateNode {
+                node_id: reference.id.clone(),
+                patch: NodePatch {
+                    video_analysis_prompt: Patch::Clear,
+                    ..Default::default()
+                },
+            },
+            |_| true,
+            None,
+            "later",
+        )
+        .unwrap();
+        assert!(
+            cleared
+                .document
+                .nodes
+                .iter()
+                .find(|node| node.id == reference.id)
+                .unwrap()
+                .video_analysis_prompt
+                .is_none()
+        );
+    }
     use crate::api::{CanvasViewport, NodeMove};
     use std::collections::BTreeMap;
 
@@ -551,6 +1371,7 @@ mod tests {
             storyboard_shot_count: None,
             storyboard_shots: None,
             video_file_name: None,
+            video_analysis_prompt: None,
             video_prompt_id: None,
             video_duration: None,
             video_resolution: None,

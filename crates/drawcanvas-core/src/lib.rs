@@ -30,11 +30,13 @@ pub mod secret;
 
 mod document;
 mod graph;
+mod graph_history;
 mod input;
 mod json;
 mod managed;
 mod model_catalog;
 mod model_config;
+mod recent_access;
 mod runtime;
 mod synthetic_store;
 mod task_engine;
