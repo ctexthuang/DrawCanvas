@@ -35,7 +35,9 @@ const electron = {
     if (status !== 200) return Response.json({ error: { message: 'Mock rejection' } }, { status })
     if (parsed.hostname === 'minimax.example') return Response.json(options.method === 'POST'
       ? { task_id: 'mock-mini' }
-      : { task: { status: 'succeeded', content: { url: 'https://media.example/video.webm' } } })
+      : parsed.pathname.includes('/v1/query/video_generation') ? { status: 'Success', file_id: 'mock-legacy-file' }
+        : parsed.pathname.includes('/v1/files/retrieve') ? { file: { download_url: 'https://media.example/video.webm' } }
+          : { task: { status: 'succeeded', content: { url: 'https://media.example/video.webm' } } })
     if (parsed.hostname === 'apimart.example') return Response.json(options.method === 'POST'
       ? { data: [{ task_id: parsed.pathname.includes('/images/') ? 'mock-image' : 'mock-api' }] }
       : { data: { status: 'completed', result: { videos: [{ url: 'https://media.example/video.webm' }], images: [{ url: 'https://media.example/image.png' }] } } })
@@ -132,6 +134,7 @@ try {
   const beforeUnsupported = requests.length
   await assert.rejects(videos.generate({ modelKey: flash.key, prompt: 'No downgrade', duration: 30, resolution: '4K', ratio: '16:9' }), { code: 'PROVIDER_REQUEST' })
   await assert.rejects(videos.generate({ modelKey: latest.key, prompt: 'No fake 2K', duration: 5, resolution: '2K', ratio: '16:9' }), { code: 'PROVIDER_REQUEST' })
+  await assert.rejects(videos.generate({ modelKey: latest.key, prompt: 'Do not shorten manual duration', duration: 120, resolution: '720P', ratio: '16:9' }), { code: 'PROVIDER_REQUEST' })
   assert.equal(requests.length, beforeUnsupported)
   settings.modelRoutes = { video: { modelKeys: [flash.key, latest.key] } }
   const fallback = await videos.generate({ prompt: 'Capability fallback', duration: 30, resolution: '4K', ratio: '16:9' })
@@ -210,6 +213,22 @@ try {
   const miniModel = settings.models.find((model) => model.remoteModelId === 'MiniMax-H3')
   const legacyMini = { ...miniModel, key: 'mini:MiniMax-Hailuo-2.3', remoteModelId: 'MiniMax-Hailuo-2.3' }
   settings.models.push(legacyMini)
+  assert.deepEqual(domain.videoGenerationOptionsForModel(legacyMini.key, 'minimax').durations, [6, 10])
+  assert.deepEqual(domain.videoGenerationOptionsForModel(legacyMini.key, 'minimax', 10).resolutions, ['768P'])
+  const beforeInvalidHailuo = requests.length
+  for (const [duration, resolution] of [[5, '768P'], [10, '1080P'], [6, '2K']]) {
+    await assert.rejects(videos.generate({ modelKey: legacyMini.key, prompt: 'No hidden parameter changes', duration, resolution, ratio: '16:9' }), { code: 'PROVIDER_REQUEST' })
+  }
+  assert.equal(requests.length, beforeInvalidHailuo, 'Unsupported Hailuo durations and resolutions must stop before paid requests')
+  for (const [duration, resolution] of [[6, '1080P'], [10, '768P']]) {
+    const result = await videos.generate({ modelKey: legacyMini.key, prompt: 'Keep exact settings', duration, resolution, ratio: '16:9' })
+    const sent = JSON.parse(requests.filter((request) => request.method === 'POST').at(-1).body)
+    assert.equal(sent.duration, duration)
+    assert.equal(sent.resolution, resolution)
+    assert.equal(result.video.duration, duration)
+    assert.equal(result.video.resolution, resolution)
+  }
+  console.log('PASS: Hailuo exposes 6/10 seconds with duration-aware resolutions; saved and sent parameters match without silent changes')
   for (const [model, count] of [[miniModel, 10], [legacyMini, 2]]) {
     const before = requests.length
     await assert.rejects(videos.generate({

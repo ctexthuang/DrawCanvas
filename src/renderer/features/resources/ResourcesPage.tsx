@@ -24,6 +24,7 @@ import { PageHeader } from '../../components/PageHeader'
 
 // 工作流保存暂未开放；保留底层读写能力以兼容已经保存的本地工作流。
 const WORKFLOW_SAVING_ENABLED = false
+const WORKFLOW_RUNNING_ENABLED = false
 
 type ResourcesPageProps = Readonly<{
   currentCanvas: CanvasDocument | null
@@ -158,7 +159,7 @@ export function ResourcesPage({
               </div>
               <div className="workflow-info"><div><strong>{workflow.title}</strong><p>{workflow.description || '保存自本地画布'}</p></div><span>{workflow.nodes} 个节点</span></div>
               <div className="workflow-actions">{WORKFLOW_SAVING_ENABLED && <button onClick={() => workflow.document && setWorkflowDraft({ id: workflow.id, title: workflow.title, description: workflow.description, accent: workflow.accent, document: workflow.document })} type="button"><Edit3 size={14} /> 编辑</button>}<button onClick={() => void deleteWorkflow(workflow)} type="button"><Trash2 size={14} /> 删除</button></div>
-              <button className="run-workflow" disabled={!workflow.document} onClick={() => onRunWorkflow(workflow.id)} type="button"><Play size={15} fill="currentColor" /> 运行工作流</button>
+              {WORKFLOW_RUNNING_ENABLED && <button className="run-workflow" disabled={!workflow.document} onClick={() => onRunWorkflow(workflow.id)} type="button"><Play size={15} fill="currentColor" /> 运行工作流</button>}
             </article>)}
           </div>
         ) : <ResourceEmptyState canCreate={WORKFLOW_SAVING_ENABLED} disabled={!currentCanvas} hasQuery={Boolean(normalizedQuery)} kind="工作流" onCreate={createResource} />

@@ -55,6 +55,11 @@ try {
   const { AppState } = await server.ssrLoadModule('/src/main/application/app-state.ts')
   const { ImageGenerationService } = await server.ssrLoadModule('/src/main/application/image-generation-service.ts')
   const { generateOpenAiCompatibleImage } = await server.ssrLoadModule('/src/main/infrastructure/image-generation-client.ts')
+  const audioChatIds = ['gpt-audio', 'gpt-audio-mini', 'gpt-audio-mini-2025-12-15', 'gpt-4o-audio-preview', 'gpt-4o-mini-audio-preview-2024-12-17', 'openai/gpt-audio-mini']
+  for (const id of audioChatIds) assert.equal(domain.inferModelKind(id), 'chat', `${id} uses audio-enabled chat, not speech generation`)
+  for (const id of ['tts-1', 'gpt-4o-mini-tts', 'speech-02-hd', 'gpt-audio-transcribe']) {
+    assert.equal(domain.inferModelKind(id), 'audio', `${id} must not appear in Chat Completions selectors`)
+  }
   const aliases = ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst']
   const modelIds = aliases.flatMap((id) => [id, `${id}-2026-09-08`])
   const expectedSizes = ['auto', '1024x1024', '1536x1024', '1024x1536', '2048x2048', '2048x1152', '3840x2160', '2160x3840']
@@ -136,6 +141,19 @@ try {
   assert.equal(manual.supportsAutomaticImageSize, true)
   assert.equal(manual.imageSizeMappings.length, expectedSizes.length - 1)
   console.log('PASS: empty catalog, discovery, manual models and reload preserve capabilities and user choices')
+
+  const audioProviderSettings = await state.createProvider({ name: 'Audio chat', adapterId: 'openai', baseUrl: 'https://models.example/v1' })
+  const audioProvider = audioProviderSettings.providers.find((provider) => provider.name === 'Audio chat')
+  await state.syncProviderModels(audioProvider.id, [...audioChatIds, 'tts-1'].map((remoteModelId) => ({ remoteModelId })), new Date().toISOString())
+  const audioSettings = await new AppState().loadSettings()
+  const audioModels = audioSettings.models.filter((model) => model.providerId === audioProvider.id)
+  assert.deepEqual(audioModels.filter((model) => model.kind === 'chat').map((model) => model.remoteModelId), audioChatIds)
+  assert.equal(audioModels.find((model) => model.remoteModelId === 'tts-1').kind, 'audio')
+  const customizedAudioKey = audioModels[0].key
+  await state.updateProviderModel({ key: customizedAudioKey, displayName: 'My audio classification', kind: 'audio' })
+  await state.syncProviderModels(audioProvider.id, audioChatIds.map((remoteModelId) => ({ remoteModelId })), new Date().toISOString())
+  assert.equal((await state.loadSettings()).models.find((model) => model.key === customizedAudioKey).kind, 'audio', 'Discovery must not overwrite user classifications')
+  console.log('PASS: audio-chat discovery enters chat selectors, speech generation remains separate, user classifications survive rediscovery')
 
   const references = [{ fileName: 'reference.png', bytes: pngBytes, mediaType: 'image/png' }]
   for (const profile of ['openai', 'sub2api']) {

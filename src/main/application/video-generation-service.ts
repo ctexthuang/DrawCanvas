@@ -45,13 +45,19 @@ export class VideoGenerationService {
             throw new VideoGenerationServiceError('UNSUPPORTED_PROVIDER', '该 API 服务的视频生成协议尚未接入')
           }
           const referenceFileNames = [...new Set(request.referenceImageFileNames ?? [])]
-          const options = videoGenerationOptionsForModel(modelCapabilityKey(model.key, model.capabilityModelId), provider.adapterId)
+          const options = videoGenerationOptionsForModel(modelCapabilityKey(model.key, model.capabilityModelId), provider.adapterId, request.duration)
           const maximumReferences = Math.min(12, options.maximumReferences)
           if (referenceFileNames.length > maximumReferences) {
             throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 最多支持 ${maximumReferences} 张参考图`)
           }
+          if (!options.durations.includes(request.duration)) {
+            throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 不支持 ${request.duration} 秒，不会自动缩短或延长视频`)
+          }
+          if (provider.adapterId === 'minimax' && (model.capabilityModelId ?? model.remoteModelId).startsWith('MiniMax-Hailuo-') && !options.resolutions.includes(request.resolution)) {
+            throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 在 ${request.duration} 秒下不支持 ${request.resolution}，不会自动降低清晰度`)
+          }
           if (provider.adapterId === 'volcengine') {
-            if (!options.durations.includes(request.duration) || !options.resolutions.includes(request.resolution)) {
+            if (!options.resolutions.includes(request.resolution)) {
               throw new UnsupportedVideoOptionsError('PROVIDER_REQUEST', `${model.displayName} 不支持所选时长或清晰度，请在视频节点重新选择`)
             }
             if ((model.capabilityModelId ?? model.remoteModelId).includes('-i2v-') && referenceFileNames.length === 0) {
@@ -138,17 +144,6 @@ function normalizeVideoOptions(
       prompt: request.prompt,
       duration: request.duration,
       resolution: request.resolution === '2K' ? '2K' : '768P',
-      ratio: request.ratio,
-    }
-  }
-  if (remoteModelId.startsWith('MiniMax-Hailuo')) {
-    const duration = request.duration <= 6 ? 6 : 10
-    return {
-      prompt: request.prompt,
-      duration,
-      resolution: duration === 10
-        ? '768P'
-        : request.resolution === '1080P' || request.resolution === '2K' ? '1080P' : '768P',
       ratio: request.ratio,
     }
   }

@@ -46,6 +46,7 @@ export type TextGenerationMessage = Readonly<{
   role: 'user' | 'assistant'
   content: string
   images?: ReadonlyArray<Readonly<{ url: string; label: string }>>
+  audio?: Readonly<{ data: string; format: 'wav' }>
 }>
 
 export async function optimizePromptWithModel(
@@ -80,6 +81,7 @@ export async function generateTextWithModel(
 ): Promise<string> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const hasAudio = messages.some((message) => message.audio)
   try {
     const attempts = requestAttempts(baseUrl, model, messages, profile, instructions)
     for (const [index, attempt] of attempts.entries()) {
@@ -99,7 +101,7 @@ export async function generateTextWithModel(
           bypassCustomProtocolHandlers: true,
         })
       } catch (error) {
-        if (!controller.signal.aborted && hasNextAttempt) continue
+        if (!hasAudio && !controller.signal.aborted && hasNextAttempt) continue
         throw error
       }
       const bytes = await readLimitedBody(response)
@@ -125,7 +127,7 @@ export async function generateTextWithModel(
         ? extractResponsesText(resultPayload)
         : extractChatCompletionText(resultPayload))
       if (!generatedText) {
-        if (hasNextAttempt && profile !== 'apimart') continue
+        if (!hasAudio && hasNextAttempt && profile !== 'apimart') continue
         throw new PromptOptimizationClientError('INVALID_RESPONSE', '对话模型没有返回可用内容')
       }
       return generatedText
@@ -166,14 +168,14 @@ function requestAttempts(
           stream: false,
           messages: [
             { role: 'system', content: instructions },
-            ...messages.map((message) => imageMessageContent(message, 'chat-completions')),
+            ...messages.map((message) => multimodalMessageContent(message, 'chat-completions')),
           ],
         },
       })
     }
     return attempts
   }
-  if (profile === 'openai-responses' || profile === 'sub2api-compatible') {
+  if ((profile === 'openai-responses' || profile === 'sub2api-compatible') && !messages.some((message) => message.audio)) {
     const endpointProfile: OpenAiCompatibleProfile = profile === 'sub2api-compatible' ? 'sub2api' : 'openai'
     for (const url of createOpenAiEndpointCandidates(baseUrl, 'responses', endpointProfile)) {
       attempts.push({
@@ -182,7 +184,7 @@ function requestAttempts(
         body: {
           model,
           instructions,
-          input: messages.map((message) => imageMessageContent(message, 'responses')),
+          input: messages.map((message) => multimodalMessageContent(message, 'responses')),
           store: false,
         },
       })
@@ -202,7 +204,7 @@ function requestAttempts(
           model,
           messages: [
             { role: 'system', content: instructions },
-            ...messages.map((message) => imageMessageContent(message, 'chat-completions')),
+            ...messages.map((message) => multimodalMessageContent(message, 'chat-completions')),
           ],
         },
       })
@@ -211,19 +213,20 @@ function requestAttempts(
   return attempts
 }
 
-function imageMessageContent(message: TextGenerationMessage, kind: 'responses' | 'chat-completions'): Readonly<Record<string, unknown>> {
-  if (!message.images?.length) return { role: message.role, content: message.content }
+function multimodalMessageContent(message: TextGenerationMessage, kind: 'responses' | 'chat-completions'): Readonly<Record<string, unknown>> {
+  if (!message.images?.length && !message.audio) return { role: message.role, content: message.content }
   const text = (value: string) => ({ type: kind === 'responses' ? 'input_text' : 'text', text: value })
   return {
     role: message.role,
     content: [
       text(message.content),
-      ...message.images.flatMap((image) => [
+      ...(message.images ?? []).flatMap((image) => [
         text(image.label),
         kind === 'responses'
           ? { type: 'input_image', image_url: image.url, detail: 'high' }
           : { type: 'image_url', image_url: { url: image.url, detail: 'high' } },
       ]),
+      ...(message.audio ? [{ type: 'input_audio', input_audio: message.audio }] : []),
     ],
   }
 }

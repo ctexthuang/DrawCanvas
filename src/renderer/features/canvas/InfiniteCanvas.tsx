@@ -25,6 +25,7 @@ import {
   Play,
   Plus,
   Redo2,
+  RefreshCw,
   Save,
   SendHorizontal,
   Sparkles,
@@ -53,6 +54,7 @@ import {
 import type {
   AnalyzeImageLayersRequest,
   AnalyzeVideoRequest,
+  AnalyzedVideo,
   ImportedVideoAsset,
   AnalyzedImageLayers,
   CanvasDocument,
@@ -80,12 +82,14 @@ import type {
   VideoGenerationResolution,
 } from '../../../shared/contracts/desktop'
 import { CANVAS_NODE_CLIPBOARD_TEXT_PREFIX } from '../../../shared/contracts/desktop'
+import { fitStoryboardDurations, MAX_STORYBOARD_DURATION, storyboardDuration } from '../../../shared/domain/storyboard'
 import {
   normalizeApiMartTtsVoiceId,
   normalizeMiniMaxTtsVoiceId,
 } from '../../../shared/domain/audio-generation'
 import {
   DEFAULT_IMAGE_MODEL_KEY,
+  MAX_VIDEO_GENERATION_DURATION,
   defaultImageGenerationSizeForModel,
   imageGenerationSizeOptionsForModel,
   normalizeImageGenerationSize,
@@ -111,6 +115,8 @@ import {
 import { ImageLayerSplitNode } from './ImageLayerSplitNode'
 import { VideoReferenceNode } from './VideoReferenceNode'
 import { droppedVideoUrls, isDroppedVideo } from './video-frames'
+import { reconcileGenerationHistory } from './generation-history'
+import { composeVideoPrompt, findVideoDialogue, findVideoPromptOptions, resolveVideoDuration, type ConnectedVideoPrompt } from './video-workflow'
 
 export type CanvasImageModelOption = Readonly<{
   key: string
@@ -133,6 +139,10 @@ export type CanvasPromptOptimizationOutcome =
 
 export type CanvasChatGenerationOutcome =
   | Readonly<{ ok: true; value: GeneratedChatReply }>
+  | Readonly<{ ok: false; error: string }>
+
+export type CanvasVideoAnalysisOutcome =
+  | Readonly<{ ok: true; value: AnalyzedVideo }>
   | Readonly<{ ok: false; error: string }>
 
 export type CanvasStoryboardGenerationOutcome =
@@ -170,7 +180,7 @@ type InfiniteCanvasProps = Readonly<{
   onImportImages: () => Promise<ReadonlyArray<GeneratedArtwork>>
   onImportVideos: (files?: ReadonlyArray<File>, remoteUrls?: ReadonlyArray<string>) => Promise<ReadonlyArray<ImportedVideoAsset>>
   onLoadVideo: (fileName: string) => Promise<Uint8Array>
-  onAnalyzeVideo: (request: AnalyzeVideoRequest) => Promise<CanvasChatGenerationOutcome>
+  onAnalyzeVideo: (request: AnalyzeVideoRequest) => Promise<CanvasVideoAnalysisOutcome>
   onImportPastedImages: (
     files: ReadonlyArray<File>,
     remoteUrls: ReadonlyArray<string>,
@@ -223,20 +233,15 @@ type ConnectionNodeMenuState = Readonly<{
 type PendingGenerationTask = Readonly<{
   documentId: string
   nodeId: string
-  request: GenerateImageRequest
+  startedAt: string
   resolve?: (succeeded: boolean) => void
-}>
-
-type ConnectedVideoPrompt = Readonly<{
-  id: string
-  label: string
-  prompt: string
-}>
+} & ({ kind: 'image'; request: GenerateImageRequest } | { kind: 'video'; request: GenerateVideoRequest })>
 
 type ConnectedReferenceImage = Readonly<{
   key: string
   fileName: string
   sourceNodeId: string
+  connectionTargetId?: string
 }>
 
 type ReferenceMentionRange = Readonly<{
@@ -246,6 +251,7 @@ type ReferenceMentionRange = Readonly<{
 }>
 
 const HISTORY_LIMIT = 30
+const WORKFLOW_CONTROLS_VISIBLE = false
 const MAX_CONCURRENT_GENERATIONS = 4
 const MAX_PASTED_IMAGE_COUNT = 20
 const MAX_PASTED_IMAGE_BYTES = 25 * 1024 * 1024
@@ -291,6 +297,7 @@ const AUDIO_EMOTION_OPTIONS = [
 
 const nodeTypes: ReadonlyArray<Readonly<{ type: CanvasNodeType; label: string; description: string; icon: typeof Type }>> = [
   { type: 'prompt', label: '提示词', description: '编写图像生成提示词', icon: Type },
+  { type: 'dialogue', label: '台词', description: '编辑视频对白或旁白', icon: MessageSquare },
   { type: 'storyboard', label: '分镜提示词', description: '根据主题生成独立分镜节点', icon: Clapperboard },
   { type: 'shot-list', label: '分镜节点', description: '新增、编辑和删除各项分镜提示词', icon: LayoutGrid },
   { type: 'generator', label: '图像生成', description: '调用图像模型生成内容', icon: WandSparkles },
@@ -317,7 +324,7 @@ function connectionNodeTypeOptions(
   }
   return nodeTypes.filter(({ type }) => side === 'output'
     ? canConnectNodeTypes(node.type, type)
-    : type !== 'image' && canConnectNodeTypes(type, node.type))
+    : (type !== 'image' || node.type === 'shot-list') && canConnectNodeTypes(type, node.type))
 }
 
 export function createInitialCanvas(
@@ -347,6 +354,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   const canvasRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const documentRef = useRef(document)
+  const canvasMountedRef = useRef(true)
+  const regeneratingShotsRef = useRef(new Set<string>())
   const selectedIdsRef = useRef<ReadonlySet<string>>(new Set(['generator-1']))
   const selectedConnectionIdRef = useRef<string | null>(null)
   const dragRef = useRef<DragState | null>(null)
@@ -360,6 +369,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   const spacePressedRef = useRef(false)
   const minimapPointerIdRef = useRef<number | null>(null)
   const generationQueueRef = useRef<PendingGenerationTask[]>([])
+  const activeGenerationTasksRef = useRef(new Set<PendingGenerationTask>())
   const activeGenerationCountRef = useRef(0)
   const analyzingLayerNodeIdsRef = useRef(new Set<string>())
   const exportingLayerNodeIdsRef = useRef(new Set<string>())
@@ -382,6 +392,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   const [optimizingPromptNodeIds, setOptimizingPromptNodeIds] = useState<ReadonlySet<string>>(() => new Set())
   const [chattingNodeIds, setChattingNodeIds] = useState<ReadonlySet<string>>(() => new Set())
   const [storyboardNodeIds, setStoryboardNodeIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [regeneratingShots, setRegeneratingShots] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [analyzingLayerNodeIds, setAnalyzingLayerNodeIds] = useState<ReadonlySet<string>>(() => new Set())
   const [exportingLayerNodeIds, setExportingLayerNodeIds] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -398,7 +409,9 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     setWorkflowRunning(false)
     setAnalyzingLayerNodeIds(activeOperationNodeIds(analyzingLayerNodeIdsRef.current, document.id))
     setExportingLayerNodeIds(activeOperationNodeIds(exportingLayerNodeIdsRef.current, document.id))
-    generationQueueRef.current = generationQueueRef.current.filter((task) => task.documentId === document.id)
+    const pending = generationQueueRef.current
+    generationQueueRef.current = pending.filter((task) => task.documentId === document.id)
+    pending.filter((task) => task.documentId !== document.id).forEach((task) => task.resolve?.(false))
     setSelectedIds(new Set(document.nodes.some((node) => node.id === 'generator-1') ? ['generator-1'] : []))
     setSelectedConnectionId(null)
     setConnectionNodeMenu(null)
@@ -406,6 +419,16 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     redoStackRef.current = []
     setHistoryRevision((revision) => revision + 1)
   }, [document.id])
+
+  useEffect(() => {
+    canvasMountedRef.current = true
+    return () => {
+      canvasMountedRef.current = false
+      workflowRunIdRef.current = null
+      generationQueueRef.current.forEach((task) => task.resolve?.(false))
+      generationQueueRef.current = []
+    }
+  }, [])
 
   useEffect(() => () => {
     if (zoomSettleTimerRef.current !== null) window.clearTimeout(zoomSettleTimerRef.current)
@@ -575,6 +598,9 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       ? reconcileReferenceMentions(documentRef.current, next)
       : next
     documentRef.current = reconciled
+    const pending = generationQueueRef.current
+    generationQueueRef.current = pending.filter((task) => isQueuedGenerationTask(reconciled, task))
+    pending.filter((task) => !isQueuedGenerationTask(reconciled, task)).forEach((task) => task.resolve?.(false))
     onChange(reconciled)
   }
 
@@ -641,7 +667,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     if (!snapshot) return
     undoStackRef.current = undoStackRef.current.slice(0, -1)
     redoStackRef.current = [...redoStackRef.current, snapshotGraph(documentRef.current)].slice(-HISTORY_LIMIT)
-    emitDocument(restoreGraph(documentRef.current, snapshot), false)
+    restoreHistory(snapshot)
     clearSelection()
     setHistoryRevision((revision) => revision + 1)
   }
@@ -651,9 +677,20 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     if (!snapshot) return
     redoStackRef.current = redoStackRef.current.slice(0, -1)
     undoStackRef.current = [...undoStackRef.current, snapshotGraph(documentRef.current)].slice(-HISTORY_LIMIT)
-    emitDocument(restoreGraph(documentRef.current, snapshot), false)
+    restoreHistory(snapshot)
     clearSelection()
     setHistoryRevision((revision) => revision + 1)
+  }
+
+  function restoreHistory(snapshot: CanvasGraphSnapshot): void {
+    workflowRunIdRef.current = null
+    setWorkflowRunning(false)
+    const current = documentRef.current
+    const restored = reconcileGenerationHistory(restoreGraph(current, snapshot), current, [
+      ...generationQueueRef.current.map((task) => ({ ...task, status: 'queued' as const })),
+      ...[...activeGenerationTasksRef.current].map((task) => ({ ...task, status: 'generating' as const })),
+    ])
+    emitDocument(restored, false)
   }
 
   function clearSelection(): void {
@@ -865,7 +902,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     if (options.length === 0) return
     const rect = canvas.getBoundingClientRect()
     const menuWidth = 264
-    const menuHeight = Math.min(396, 76 + options.length * 49)
+    const hasShotVideoAction = source.type === 'shot-list' && side === 'output'
+    const menuHeight = Math.min(396, 76 + (options.length + Number(hasShotVideoAction)) * 49)
     const pointX = clientX - rect.left
     const pointY = clientY - rect.top
     const preferredLeft = side === 'output' ? pointX + 16 : pointX - menuWidth - 16
@@ -1091,7 +1129,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       emitDocument({
         ...current,
         connections: current.connections.filter((connection) =>
-          !(connection.from === source.id && connection.to === targetNodeId)),
+          !(connection.from === source.id && connection.to === (reference.connectionTargetId ?? targetNodeId))),
         updatedAt: new Date().toISOString(),
       })
     } else {
@@ -1339,8 +1377,10 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       : '图片生成任务已创建')
     const outcomes = await Promise.all(taskNodes.map((node, index) => new Promise<boolean>((resolve) => {
       enqueueGenerationTask({
+        kind: 'image',
         documentId: current.id,
         nodeId: node.id,
+        startedAt,
         request: {
           prompt: taskPrompts[index],
           ...(configuredModelKey ? { modelKey: configuredModelKey } : {}),
@@ -1411,13 +1451,14 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
         ...(latestSource.modelKey ? { modelKey: latestSource.modelKey } : {}),
         messages: messages.map((message) => ({ role: message.role, content: message.content })),
       })
+      if (!canvasMountedRef.current || documentRef.current.id !== current.id) return false
       if (!outcome.ok) {
         notify(outcome.error)
         return false
       }
       const latestDocument = documentRef.current
       const currentNode = latestDocument.nodes.find((node) => node.id === latestSource.id && node.type === 'chat')
-      if (!currentNode) return false
+      if (!currentNode?.chatMessages?.some((message) => message.id === userMessage.id)) return false
       const assistantMessage: CanvasChatMessage = {
         id: `message-${crypto.randomUUID()}`,
         role: 'assistant',
@@ -1429,14 +1470,16 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       })
       return true
     } catch {
-      notify('AI 对话失败，请检查默认对话模型和网络')
+      if (canvasMountedRef.current && documentRef.current.id === current.id) notify('AI 对话失败，请检查默认对话模型和网络')
       return false
     } finally {
-      setChattingNodeIds((ids) => {
-        const next = new Set(ids)
-        next.delete(latestSource.id)
-        return next
-      })
+      if (canvasMountedRef.current) {
+        setChattingNodeIds((ids) => {
+          const next = new Set(ids)
+          next.delete(latestSource.id)
+          return next
+        })
+      }
     }
   }
 
@@ -1454,6 +1497,10 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       return false
     }
     const shotCount = latestSource.storyboardShotCount ?? 4
+    if (current.nodes.length >= 500 || current.connections.length >= 1000) {
+      notify('画布节点或连线数量已达到上限，无法创建分镜节点')
+      return false
+    }
     setStoryboardNodeIds((ids) => new Set([...ids, latestSource.id]))
     try {
       const outcome = await onGenerateStoryboard({
@@ -1466,26 +1513,25 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
         return false
       }
       const latestDocument = documentRef.current
+      if (!canvasMountedRef.current || latestDocument.id !== current.id) return false
       const currentSource = latestDocument.nodes.find((node) => node.id === latestSource.id)
       if (!currentSource) return false
       if (latestDocument.nodes.length >= 500 || latestDocument.connections.length >= 1000) {
         notify('画布节点或连线数量已达到上限，无法创建分镜节点')
         return false
       }
-      const sourceDimensions = nodeDimensions(currentSource)
-      const existingResultCount = latestDocument.connections.filter((connection) =>
-        connection.from === currentSource.id && latestDocument.nodes.some((node) => node.id === connection.to && node.type === 'shot-list'),
-      ).length
-      const resultNode: CanvasNodeData = {
+      const provisional: CanvasNodeData = {
         id: `shot-list-${crypto.randomUUID()}`,
         type: 'shot-list',
         title: `分镜节点 ${latestDocument.nodes.filter((node) => node.type === 'shot-list').length + 1}`,
         subtitle: theme,
-        storyboardShots: outcome.value.shots,
-        x: currentSource.x + sourceDimensions.width + 92,
-        y: currentSource.y + existingResultCount * 42,
+        modelKey: latestSource.modelKey,
+        storyboardShots: fitStoryboardDurations(outcome.value.shots),
+        x: 0,
+        y: 0,
         color: '#fbbf24',
       }
+      const resultNode = { ...provisional, ...findAvailableConnectedNodePosition(latestDocument, currentSource, provisional, 'output') }
       pushUndo()
       emitDocument({
         ...latestDocument,
@@ -1514,6 +1560,78 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
         return next
       })
     }
+  }
+
+  async function regenerateStoryboardShot(source: CanvasNodeData, shotId: string): Promise<void> {
+    const current = documentRef.current
+    const node = current.nodes.find((candidate) => candidate.id === source.id && candidate.type === 'shot-list')
+    const shots = node?.storyboardShots ?? []
+    const original = shots.find((shot) => shot.id === shotId)
+    const operationKey = `${current.id}:${source.id}`
+    if (!node || !original || regeneratingShotsRef.current.has(operationKey)) return
+    if (storyboardDuration(shots) > MAX_STORYBOARD_DURATION) { notify('请先将整组分镜的总时长调整到 60 秒以内'); return }
+    const theme = node.subtitle?.trim() || shots.map((shot) => shot.prompt.trim()).filter(Boolean).join('\n').slice(0, 20_000)
+    if (!theme) { notify('请先填写分镜主题或至少一个镜头提示词'); return }
+    if (!(node.modelKey ?? defaultChatModelKey)) { notify('请先配置分镜使用的对话模型'); return }
+    regeneratingShotsRef.current.add(operationKey)
+    setRegeneratingShots((previous) => new Map(previous).set(operationKey, shotId))
+    try {
+      const outcome = await onGenerateStoryboard({
+        theme, shotCount: 1, regenerateShot: { shotId, shots }, ...(node.modelKey ? { modelKey: node.modelKey } : {}),
+      })
+      const latest = documentRef.current
+      if (!canvasMountedRef.current || latest.id !== current.id) return
+      const target = latest.nodes.find((candidate) => candidate.id === node.id && candidate.type === 'shot-list')
+      if (!target) return
+      if (!outcome.ok) { notify(outcome.error); return }
+      if (target.storyboardShots !== shots || target.subtitle !== node.subtitle || target.modelKey !== node.modelKey) {
+        notify('生成期间分镜已被修改，未覆盖当前内容')
+        return
+      }
+      const replacement = outcome.value.shots[0]
+      if (!replacement?.prompt.trim()) { notify('对话模型未返回可用的单镜提示词'); return }
+      pushUndo()
+      updateNode(target.id, { storyboardShots: shots.map((shot) => shot.id === shotId
+        ? { ...shot, title: replacement.title, prompt: replacement.prompt }
+        : shot) })
+      notify(`已重新生成第 ${original.index} 镜，其他镜头保持不变`)
+    } catch {
+      if (canvasMountedRef.current && documentRef.current.id === current.id) notify('单镜提示词生成失败，请检查对话模型和网络')
+    } finally {
+      regeneratingShotsRef.current.delete(operationKey)
+      setRegeneratingShots((previous) => { const next = new Map(previous); next.delete(operationKey); return next })
+    }
+  }
+
+  function createSelectedShotVideos(source: CanvasNodeData): void {
+    const current = documentRef.current
+    const node = current.nodes.find((candidate) => candidate.id === source.id && candidate.type === 'shot-list')
+    if (!node) return
+    const shots = (node.storyboardShots ?? []).filter((shot) => node.storyboardSelectedShotIds?.includes(shot.id))
+    if (!shots.length) { notify('请先选择需要生成视频的镜头'); return }
+    if (storyboardDuration(node.storyboardShots ?? []) > MAX_STORYBOARD_DURATION) { notify('整组分镜总时长不能超过 60 秒'); return }
+    if (shots.some((shot) => !shot.prompt.trim())) { notify('所选镜头中有空提示词，请先填写或重新生成'); return }
+    if (current.nodes.length + shots.length > 500 || current.connections.length + shots.length > 1000) {
+      notify('画布节点或连线数量已达到上限，无法创建所选镜头的视频节点')
+      return
+    }
+    const updatedAt = new Date().toISOString()
+    const dimensions = { ...nodeDimensions(createNodeData('video', current, { x: 0, y: 0 }, defaultImageModelKey, defaultVideoModelKey, imageModels, videoModels)), height: 540 }
+    const positions = findGenerationNodePositions(current, node, shots.length, dimensions, 'forward-column')
+    const videos = shots.map((shot, index): CanvasNodeData => ({
+      ...createNodeData('video', current, positions[index], defaultImageModelKey, defaultVideoModelKey, imageModels, videoModels),
+      ...dimensions, title: `第 ${shot.index} 镜 · ${shot.title}`.slice(0, 500),
+      videoPromptId: `${node.id}:${shot.id}`,
+    }))
+    const next: CanvasDocument = {
+      ...current, nodes: [...current.nodes, ...videos], updatedAt,
+      connections: [...current.connections, ...videos.map((video) => ({ id: `connection-${crypto.randomUUID()}`, from: node.id, to: video.id }))],
+    }
+    pushUndo()
+    emitDocument(next)
+    setSelectedIds(new Set(videos.map((video) => video.id)))
+    setConnectionNodeMenu(null)
+    notify(`已按所选 ${shots.length} 个分镜创建视频节点，尚未提交生成`)
   }
 
   async function analyzeLayerNode(
@@ -1803,74 +1921,60 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
       notify('这个视频节点已有任务正在运行')
       return false
     }
+    const prepared = prepareVideoGeneration(current, latestSource)
+    if (!prepared) return false
+    const startedAt = new Date().toISOString()
+    pushUndo()
+    updateNode(latestSource.id, {
+      videoPromptId: prepared.promptId,
+      generationStatus: 'queued', generationStartedAt: startedAt,
+      generationCompletedAt: undefined, generationError: undefined, videoFileName: undefined,
+    })
+    return new Promise<boolean>((resolve) => enqueueGenerationTask({
+      kind: 'video', documentId: current.id, nodeId: latestSource.id, startedAt, request: prepared.request, resolve,
+    }))
+  }
+
+  function prepareVideoGeneration(current: CanvasDocument, latestSource: CanvasNodeData): Readonly<{ promptId: string; request: GenerateVideoRequest }> | null {
     const promptOptions = findVideoPromptOptions(current, latestSource)
-    const selectedPrompt = promptOptions.find((option) => option.id === latestSource.videoPromptId) ?? promptOptions[0]
+    const selectedPrompt = latestSource.videoPromptId ? promptOptions.find((option) => option.id === latestSource.videoPromptId) : promptOptions[0]
     if (!selectedPrompt) {
       notify('请先连接一个有内容的提示词节点或分镜节点')
-      return false
+      return null
     }
     const effectiveModelKey = latestSource.modelKey ?? defaultVideoModelKey
     if (!effectiveModelKey || videoModels.length === 0) {
       notify('请先在模型设置中启用一个视频模型')
-      return false
+      return null
     }
     const referenceImageFileNames = findReferenceImageFileNames(current, latestSource)
     const effectiveVideoModel = videoModels.find((model) => model.key === effectiveModelKey)
+    if (!effectiveVideoModel) { notify('当前视频模型不可用，请在模型设置中启用或重新选择'); return null }
     const videoOptions = videoGenerationOptionsForModel(modelCapabilityKey(effectiveModelKey, effectiveVideoModel?.capabilityModelId), effectiveVideoModel?.adapterId)
+    if (latestSource.videoDuration !== undefined && !videoOptions.durations.includes(latestSource.videoDuration)) {
+      notify(`当前视频模型不支持手动输入的 ${latestSource.videoDuration} 秒，请调整时长或更换模型`)
+      return null
+    }
     const maximumReferences = latestSource.modelKey ? Math.min(12, videoOptions.maximumReferences) : 12
     if (referenceImageFileNames.length > maximumReferences) {
       notify(`所选视频模型最多支持 ${maximumReferences} 张参考图，请减少连接后重试`)
-      return false
+      return null
     }
-    const duration = latestSource.videoDuration !== undefined && videoOptions.durations.includes(latestSource.videoDuration) ? latestSource.videoDuration : 5
-    const resolution = latestSource.videoResolution !== undefined && videoOptions.resolutions.includes(latestSource.videoResolution) ? latestSource.videoResolution : videoOptions.resolutions.includes('720P') ? '720P' : videoOptions.resolutions[0]
-    const startedAt = new Date().toISOString()
-    pushUndo()
-    updateNode(latestSource.id, {
-      videoPromptId: selectedPrompt.id,
-      generationStatus: 'generating',
-      generationStartedAt: startedAt,
-      generationCompletedAt: undefined,
-      generationError: undefined,
-      videoFileName: undefined,
-    })
-    try {
-      const outcome = await onGenerateVideo({
-        prompt: selectedPrompt.prompt,
+    const { duration } = resolveVideoDuration(latestSource, selectedPrompt, videoOptions)
+    const resolutions = videoGenerationOptionsForModel(modelCapabilityKey(effectiveModelKey, effectiveVideoModel.capabilityModelId), effectiveVideoModel.adapterId, duration).resolutions
+    const resolution = latestSource.videoResolution !== undefined && resolutions.includes(latestSource.videoResolution) ? latestSource.videoResolution : resolutions.includes('720P') ? '720P' : resolutions[0]
+    const prompt = composeVideoPrompt(selectedPrompt.prompt, findVideoDialogue(current, latestSource))
+    if (prompt.length > 20_000) { notify('提示词和台词合计超过 20000 字，请精简后生成'); return null }
+    return {
+      promptId: selectedPrompt.id,
+      request: {
+        prompt,
         ...(latestSource.modelKey ? { modelKey: latestSource.modelKey } : {}),
         duration,
         resolution,
         ratio: latestSource.videoRatio ?? '16:9',
         referenceImageFileNames,
-      })
-      if (!outcome.ok) {
-        updateNode(latestSource.id, {
-          generationStatus: 'failed',
-          generationCompletedAt: new Date().toISOString(),
-          generationError: outcome.error.slice(0, 1000),
-        })
-        notify(outcome.error)
-        return false
-      }
-      updateNode(latestSource.id, {
-        videoFileName: outcome.value.video.videoFileName,
-        videoDuration: outcome.value.video.duration,
-        videoResolution: outcome.value.video.resolution,
-        videoRatio: outcome.value.video.ratio,
-        generationStatus: 'succeeded',
-        generationCompletedAt: new Date().toISOString(),
-        generationError: undefined,
-      })
-      notify('视频已生成并保存到本地数据目录')
-      return true
-    } catch {
-      updateNode(latestSource.id, {
-        generationStatus: 'failed',
-        generationCompletedAt: new Date().toISOString(),
-        generationError: '视频生成失败，请检查模型配置和网络后重试',
-      })
-      notify('视频生成失败，请检查模型配置和网络后重试')
-      return false
+      },
     }
   }
 
@@ -1952,7 +2056,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   }
 
   async function runWorkflow(retryFailed = false): Promise<void> {
-    if (workflowRunning || hasActiveGenerationTasks || chattingNodeIds.size > 0 || storyboardNodeIds.size > 0) {
+    if (workflowRunning || hasActiveGenerationTasks || chattingNodeIds.size > 0 || storyboardNodeIds.size > 0 || regeneratingShots.size > 0) {
       notify('当前已有生成任务或工作流正在运行')
       return
     }
@@ -2024,6 +2128,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     switch (latestNode.type) {
       case 'prompt':
         return Boolean(latestNode.subtitle?.trim())
+      case 'dialogue':
+        return !latestNode.generationError || Boolean(latestNode.subtitle?.trim())
       case 'storyboard': {
         const theme = latestNode.subtitle?.trim() || findPromptTextsForSource(current, latestNode)[0]
         if (!theme) return false
@@ -2234,6 +2340,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
           type: 'video-reference', title: video.title, videoFileName: video.videoFileName,
           x: bounds.x, y: bounds.y, color: '#38bdf8',
           generationStatus: undefined, generationError: undefined, videoAnalysisPrompt: undefined,
+          sourceVideoDuration: undefined, videoAnalysisDialogue: undefined, videoDialogueError: undefined,
         }
       })
       pushUndo()
@@ -2249,29 +2356,51 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     }
   }
 
-  function placeVideoPrompt(sourceId: string, prompt: string, sourceFileName: string, documentId: string): void {
+  function placeVideoPrompt(sourceId: string, analysis: AnalyzedVideo, sourceFileName: string, documentId: string): void {
     const current = documentRef.current
     const source = current.nodes.find((node) => node.id === sourceId && node.videoFileName === sourceFileName)
     if (current.id !== documentId || !source) return
-    const content = prompt.trim().slice(0, 20_000)
+    const content = analysis.content.trim().slice(0, 20_000)
     if (!content) { notify('模型没有返回可用的提示词'); return }
-    if (current.nodes.length >= 500 || current.connections.length >= 1000) {
-      updateNode(sourceId, { videoAnalysisPrompt: content })
-      notify('提示词已保存至视频素材，节点达到上限；删除部分节点后可重新反推')
+    const sourcePatch: Partial<CanvasNodeData> = {
+      videoAnalysisPrompt: content, sourceVideoDuration: analysis.duration,
+      videoAnalysisDialogue: analysis.dialogue?.ok ? analysis.dialogue.content : undefined,
+      videoDialogueError: analysis.dialogue && !analysis.dialogue.ok ? analysis.dialogue.error : undefined,
+    }
+    const nodeCount = analysis.dialogue ? 3 : 2
+    const connectionCount = analysis.dialogue ? 4 : 2
+    if (current.nodes.length + nodeCount > 500 || current.connections.length + connectionCount > 1000) {
+      updateNode(sourceId, sourcePatch)
+      notify('反推结果已保存至视频素材，画布节点或连线数量已达到上限')
       return
     }
-    const position = findGenerationNodePositions(current, source, 1, { width: 380, height: 400 })[0]
+    const position = findGenerationNodePositions(current, source, 1, { width: 380, height: analysis.dialogue ? 706 : 400 })[0]
     const result: CanvasNodeData = {
       id: `prompt-${crypto.randomUUID()}`, type: 'prompt', title: `${source.title.slice(0, 100)} · 反推提示词`,
       subtitle: content, x: position.x, y: position.y, width: 380, height: 400, color: '#aaff00',
+      sourceVideoDuration: analysis.duration,
     }
+    const dialogue: CanvasNodeData | undefined = analysis.dialogue ? {
+      id: `dialogue-${crypto.randomUUID()}`, type: 'dialogue', title: `${source.title.slice(0, 100)} · 台词`,
+      subtitle: analysis.dialogue.ok ? analysis.dialogue.content : '',
+      generationStatus: analysis.dialogue.ok ? 'succeeded' : 'failed',
+      generationError: analysis.dialogue.ok ? undefined : analysis.dialogue.error,
+      modelKey: analysis.dialogue.ok ? analysis.dialogue.modelKey : source.videoDialogueModelKey,
+      sourceVideoDuration: analysis.duration, x: position.x, y: position.y + 456, width: 380, height: 250, color: '#fb7185',
+    } : undefined
+    const working: CanvasDocument = { ...current, nodes: [...current.nodes, result, ...(dialogue ? [dialogue] : [])] }
+    const video = createNodeData('video', working, { x: 0, y: 0 }, defaultImageModelKey, defaultVideoModelKey, imageModels, videoModels)
+    const videoPosition = findAvailableConnectedNodePosition(working, result, video, 'output')
+    const added: CanvasNodeData[] = [result, ...(dialogue ? [dialogue] : []), { ...video, ...videoPosition, videoPromptId: result.id, height: 540 }]
+    const pairs = [[source.id, result.id], [result.id, video.id], ...(dialogue ? [[source.id, dialogue.id], [dialogue.id, video.id]] : [])]
     pushUndo()
     emitDocument({
-      ...current, nodes: [...current.nodes.map((node) => node.id === source.id ? { ...node, videoAnalysisPrompt: content } : node), result],
-      connections: [...current.connections, { id: `connection-${crypto.randomUUID()}`, from: source.id, to: result.id }],
+      ...current, nodes: [...current.nodes.map((node) => node.id === source.id ? { ...node, ...sourcePatch } : node), ...added],
+      connections: [...current.connections, ...pairs.map(([from, to]) => ({ id: `connection-${crypto.randomUUID()}`, from, to }))],
       updatedAt: new Date().toISOString(),
     })
-    notify('视频提示词已生成')
+    notify(analysis.dialogue && !analysis.dialogue.ok ? '提示词与视频节点已创建，台词识别失败，可在台词节点中手动填写'
+      : dialogue ? '已创建并连接提示词、台词和视频节点' : '已创建并连接提示词和视频节点')
   }
 
   async function importDroppedImagesAt(
@@ -2374,13 +2503,14 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
   }
 
   function enqueueGenerationTask(task: PendingGenerationTask): void {
+    if (!canvasMountedRef.current) { task.resolve?.(false); return }
     generationQueueRef.current = [...generationQueueRef.current, task]
     drainGenerationQueue()
   }
 
   function drainGenerationQueue(): void {
     while (
-      activeGenerationCountRef.current < MAX_CONCURRENT_GENERATIONS &&
+      canvasMountedRef.current && activeGenerationCountRef.current < MAX_CONCURRENT_GENERATIONS &&
       generationQueueRef.current.length > 0
     ) {
       const task = generationQueueRef.current.shift()
@@ -2390,8 +2520,10 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
         continue
       }
       activeGenerationCountRef.current += 1
+      activeGenerationTasksRef.current.add(task)
       updateGenerationTaskNode(task, { generationStatus: 'generating' })
       void executeGenerationTask(task).finally(() => {
+        activeGenerationTasksRef.current.delete(task)
         activeGenerationCountRef.current = Math.max(0, activeGenerationCountRef.current - 1)
         drainGenerationQueue()
       })
@@ -2400,6 +2532,19 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
 
   async function executeGenerationTask(task: PendingGenerationTask): Promise<void> {
     try {
+      if (task.kind === 'video') {
+        const outcome = await onGenerateVideo(task.request)
+        if (!outcome.ok) { failGenerationTask(task, outcome.error); return }
+        if (!outcome.value.video.videoFileName) { failGenerationTask(task, '视频服务没有返回可保存的视频文件'); return }
+        const updated = updateGenerationTaskNode(task, {
+          videoFileName: outcome.value.video.videoFileName,
+          videoResolution: outcome.value.video.resolution, videoRatio: outcome.value.video.ratio,
+          generationStatus: 'succeeded', generationCompletedAt: new Date().toISOString(), generationError: undefined,
+        })
+        if (updated) notify('视频已生成并保存到本地数据目录')
+        task.resolve?.(updated)
+        return
+      }
       const outcome = await onGenerateImage(task.request)
       if (!outcome.ok) {
         failGenerationTask(task, outcome.error)
@@ -2410,16 +2555,16 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
         failGenerationTask(task, '图片服务没有返回可保存的图片文件')
         return
       }
-      updateGenerationTaskNode(task, {
+      const updated = updateGenerationTaskNode(task, {
         imageFileName,
         modelKey: outcome.value.artwork.modelKey ?? task.request.modelKey,
         generationStatus: 'succeeded',
         generationCompletedAt: new Date().toISOString(),
         generationError: undefined,
       })
-      task.resolve?.(true)
+      task.resolve?.(updated)
     } catch {
-      failGenerationTask(task, '图片生成失败，请检查模型配置和网络后重试')
+      failGenerationTask(task, `${task.kind === 'video' ? '视频' : '图片'}生成失败，请检查模型配置和网络后重试`)
     }
   }
 
@@ -2437,7 +2582,9 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
     patch: Partial<CanvasNodeData>,
   ): boolean {
     const current = documentRef.current
-    if (current.id !== task.documentId || !current.nodes.some((node) => node.id === task.nodeId)) {
+    if (!canvasMountedRef.current || current.id !== task.documentId || !current.nodes.some((node) =>
+      node.id === task.nodeId && node.generationStartedAt === task.startedAt &&
+      (node.generationStatus === 'queued' || node.generationStatus === 'generating'))) {
       return false
     }
     emitDocument({
@@ -2463,8 +2610,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
           <button className="canvas-icon-button" disabled={undoStackRef.current.length === 0} onClick={undo} title="撤销 (⌘/Ctrl+Z)" type="button"><Undo2 size={17}/></button>
           <button className="canvas-icon-button" disabled={redoStackRef.current.length === 0} onClick={redo} title="重做 (⇧⌘Z/Ctrl+Y)" type="button"><Redo2 size={17}/></button>
           <button className="canvas-text-button" onClick={onSave} type="button"><Save size={16}/> 保存文件</button>
-          {workflowFailureCount > 0 && <button className="canvas-text-button workflow-retry-button" disabled={workflowRunning} onClick={() => void runWorkflow(true)} type="button"><Redo2 size={15}/> 重试 {workflowFailureCount}</button>}
-          <button className="canvas-text-button workflow-run-button" disabled={workflowRunning || hasActiveGenerationTasks} onClick={() => void runWorkflow()} type="button">{workflowRunning ? <LoaderCircle className="is-spinning" size={15}/> : <Play size={15}/>} {workflowRunning ? '执行中' : '运行工作流'}</button>
+          {WORKFLOW_CONTROLS_VISIBLE && workflowFailureCount > 0 && <button className="canvas-text-button workflow-retry-button" disabled={workflowRunning} onClick={() => void runWorkflow(true)} type="button"><Redo2 size={15}/> 重试 {workflowFailureCount}</button>}
+          {WORKFLOW_CONTROLS_VISIBLE && <button className="canvas-text-button workflow-run-button" disabled={workflowRunning || hasActiveGenerationTasks} onClick={() => void runWorkflow()} type="button">{workflowRunning ? <LoaderCircle className="is-spinning" size={15}/> : <Play size={15}/>} {workflowRunning ? '执行中' : '运行工作流'}</button>}
         </div>
       </header>
 
@@ -2518,6 +2665,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
                 isAnalyzingLayers={analyzingLayerNodeIds.has(node.id)}
                 isExportingLayers={exportingLayerNodeIds.has(node.id)}
                 isGeneratingStoryboard={storyboardNodeIds.has(node.id)}
+                regeneratingShotId={regeneratingShots.get(`${document.id}:${node.id}`)}
                 isOptimizingPrompt={optimizingPromptNodeIds.has(node.id)}
                 storyboardInputAvailable={findConnectedPromptTexts(document, node).length > 0}
                 node={node}
@@ -2527,6 +2675,8 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
                 onGenerateAudio={() => void generateAudio(node)}
                 onGenerateImage={() => void generateImage(node)}
                 onGenerateStoryboard={() => void generateStoryboard(node)}
+                onRegenerateShot={(shotId) => void regenerateStoryboardShot(node, shotId)}
+                onCreateShotVideos={() => createSelectedShotVideos(node)}
                 onGenerateVideo={() => void generateVideo(node)}
                 onAnalyzeImageLayers={(request, sourceFileName, dataUrl) => analyzeLayerNode(node, request, sourceFileName, dataUrl)}
                 onExportImageLayers={(dataUrl, layers, sourceFileName) => exportLayerNode(node, dataUrl, layers, sourceFileName)}
@@ -2535,7 +2685,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
                   key={`${document.id}:${node.id}:${node.videoFileName ?? ''}`} node={node} chatModels={chatModels} defaultChatModelKey={defaultChatModelKey}
                   onImport={() => void importVideosAt({ x: node.x + 170, y: node.y + 100 }, document.id, node.id)}
                   onLoad={onLoadVideo} onAnalyze={onAnalyzeVideo}
-                  onResult={(prompt, fileName) => placeVideoPrompt(node.id, prompt, fileName, document.id)}
+                  onResult={(analysis, fileName) => placeVideoPrompt(node.id, analysis, fileName, document.id)}
                   onUpdate={(patch) => {
                     const current = documentRef.current
                     if (current.id === document.id && current.nodes.some((item) => item.id === node.id && item.videoFileName === node.videoFileName)) {
@@ -2559,7 +2709,7 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
                 mentionReferenceImages={findMentionReferenceImages(document, node)}
                 referenceImages={findConnectedReferenceImages(document, node)}
                 selected={selectedIds.has(node.id)}
-                videoPromptOptions={findVideoPromptOptions(document, node)}
+                videoPromptOptions={findVideoPromptOptions(document, node).map((option) => ({ ...option, prompt: composeVideoPrompt(option.prompt, findVideoDialogue(document, node)) }))}
                 videoModels={videoModels}
               />
             ))}
@@ -2647,6 +2797,9 @@ export function InfiniteCanvas({ audioModels, chatModels, defaultAudioModelKey, 
               node={connectionMenuNode}
               onAdd={createConnectedNode}
               onClose={() => setConnectionNodeMenu(null)}
+              onCreateShotVideos={connectionMenuNode.type === 'shot-list' && connectionNodeMenu.side === 'output'
+                ? () => createSelectedShotVideos(connectionMenuNode)
+                : undefined}
               options={connectionMenuOptions}
               side={connectionNodeMenu.side}
             />
@@ -2728,6 +2881,7 @@ type CanvasNodeProps = Readonly<{
   isChatting: boolean
   isExportingLayers: boolean
   isGeneratingStoryboard: boolean
+  regeneratingShotId?: string
   isOptimizingPrompt: boolean
   storyboardInputAvailable: boolean
   videoPromptOptions: ReadonlyArray<ConnectedVideoPrompt>
@@ -2746,6 +2900,8 @@ type CanvasNodeProps = Readonly<{
   onGenerateImage: () => void
   onGenerateAudio: () => void
   onGenerateStoryboard: () => void
+  onRegenerateShot: (shotId: string) => void
+  onCreateShotVideos: () => void
   onGenerateVideo: () => void
   onAnalyzeImageLayers: (request: AnalyzeImageLayersRequest, sourceFileName: string, dataUrl: string) => Promise<void>
   onExportImageLayers: (dataUrl: string, layers: ReadonlyArray<ImageLayerSlice>, sourceFileName: string) => Promise<void>
@@ -2759,7 +2915,7 @@ type CanvasNodeProps = Readonly<{
   onDelete: () => void
 }>
 
-function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAudioModelKey, defaultChatModelKey, defaultImageModelKey, defaultVideoModelKey, generationNow, hasInputPort, hasOutputPort, imageModels, videoModels, videoPromptOptions, node, layerSplitSource, dropTarget, isAnalyzingLayers, isChatting, isExportingLayers, isGeneratingStoryboard, isOptimizingPrompt, storyboardInputAvailable, mentionReferenceImages, referenceImages, selected, onPointerDown, onPortOpen, onPortPointerDown, onResizePointerDown, onUpdate, onAnalyzeImageLayers, onExportImageLayers, onGenerateAudio, onGenerateImage, onGenerateStoryboard, onGenerateVideo, onImportImages, videoReferenceControls, onLoadImage, onOptimizePrompt, onCreatePrompt, onRemoveReference, onSendChat, onDelete }: CanvasNodeProps) {
+function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAudioModelKey, defaultChatModelKey, defaultImageModelKey, defaultVideoModelKey, generationNow, hasInputPort, hasOutputPort, imageModels, videoModels, videoPromptOptions, node, layerSplitSource, dropTarget, isAnalyzingLayers, isChatting, isExportingLayers, isGeneratingStoryboard, regeneratingShotId, isOptimizingPrompt, storyboardInputAvailable, mentionReferenceImages, referenceImages, selected, onPointerDown, onPortOpen, onPortPointerDown, onResizePointerDown, onUpdate, onAnalyzeImageLayers, onExportImageLayers, onGenerateAudio, onGenerateImage, onGenerateStoryboard, onRegenerateShot, onCreateShotVideos, onGenerateVideo, onImportImages, videoReferenceControls, onLoadImage, onOptimizePrompt, onCreatePrompt, onRemoveReference, onSendChat, onDelete }: CanvasNodeProps) {
   const [storyboardHelpOpen, setStoryboardHelpOpen] = useState(false)
   const dimensions = nodeDimensions(node)
 
@@ -2848,9 +3004,15 @@ function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAud
               {isOptimizingPrompt ? <LoaderCircle className="is-spinning" size={12}/> : <WandSparkles size={12}/>} {isOptimizingPrompt ? '优化中' : '一键优化'}
             </button>
           </div>
+          {referenceImages.length > 0 && <ConnectedReferenceStrip emptyLabel="未连接参考图" mentionHint="已连接到提示词" onLoadImage={onLoadImage} onRemove={onRemoveReference} references={referenceImages}/>}
           <div><span>{node.subtitle?.length ?? 0} 字</span></div>
         </div>
       )}
+      {node.type === 'dialogue' && <div className="dialogue-node-body">
+        {node.generationError && !node.subtitle?.trim() && <p className="video-reference-error" role="alert">{node.generationError}</p>}
+        <textarea aria-label="台词" maxLength={20_000} onChange={(event) => onUpdate({ subtitle: event.target.value })} placeholder="台词 / 旁白" value={node.subtitle ?? ''}/>
+        <span>{node.subtitle?.length ?? 0} 字</span>
+      </div>}
       {node.type === 'storyboard' && (
         <StoryboardNode
           chatModels={chatModels}
@@ -2862,7 +3024,11 @@ function CanvasNode({ activeGenerationCount, audioModels, chatModels, defaultAud
           onUpdate={onUpdate}
         />
       )}
-      {node.type === 'shot-list' && <ShotListNode node={node} onLoadImage={onLoadImage} onUpdate={onUpdate} references={mentionReferenceImages}/>}
+      {node.type === 'shot-list' && <ShotListNode
+        node={node} chatModels={chatModels} defaultChatModelKey={defaultChatModelKey}
+        regeneratingShotId={regeneratingShotId} onRegenerate={onRegenerateShot} onCreateVideos={onCreateShotVideos}
+        onLoadImage={onLoadImage} onRemoveReference={onRemoveReference} onUpdate={onUpdate} references={mentionReferenceImages}
+      />}
       {(node.type === 'generator' || node.type === 'compositor') && (
         <ImageGenerationNodeControls
           activeGenerationCount={activeGenerationCount}
@@ -3037,20 +3203,30 @@ function StoryboardNode({ chatModels, defaultChatModelKey, generating, inputAvai
   )
 }
 
-function ShotListNode({ node, onLoadImage, onUpdate, references }: Readonly<{
+function ShotListNode({ node, chatModels, defaultChatModelKey, regeneratingShotId, onRegenerate, onCreateVideos, onLoadImage, onRemoveReference, onUpdate, references }: Readonly<{
   node: CanvasNodeData
+  chatModels: ReadonlyArray<CanvasImageModelOption>
+  defaultChatModelKey: string
+  regeneratingShotId?: string
+  onRegenerate: (shotId: string) => void
+  onCreateVideos: () => void
   onLoadImage: (fileName: string) => Promise<string | null>
+  onRemoveReference: (reference: ConnectedReferenceImage) => void
   onUpdate: (patch: Partial<CanvasNodeData>) => void
   references: ReadonlyArray<ConnectedReferenceImage>
 }>) {
   const shots = node.storyboardShots ?? []
+  const totalDuration = storyboardDuration(shots)
+  const selected = new Set(node.storyboardSelectedShotIds ?? [])
+  const allSelected = shots.length > 0 && shots.every((shot) => selected.has(shot.id))
+  const overDuration = totalDuration > MAX_STORYBOARD_DURATION
 
   function updateShot(shotId: string, patch: Partial<(typeof shots)[number]>): void {
     onUpdate({ storyboardShots: shots.map((shot) => shot.id === shotId ? { ...shot, ...patch } : shot) })
   }
 
   function addShot(): void {
-    if (shots.length >= 12) return
+    if (shots.length >= 12 || totalDuration >= MAX_STORYBOARD_DURATION) return
     const index = shots.length + 1
     onUpdate({
       storyboardShots: [...shots, {
@@ -3058,13 +3234,14 @@ function ShotListNode({ node, onLoadImage, onUpdate, references }: Readonly<{
         index,
         title: `镜头 ${index}`,
         prompt: '',
-        durationSeconds: 5,
+        durationSeconds: Math.min(5, MAX_STORYBOARD_DURATION - totalDuration),
       }],
     })
   }
 
   function removeShot(shotId: string): void {
     onUpdate({
+      storyboardSelectedShotIds: (node.storyboardSelectedShotIds ?? []).filter((id) => id !== shotId),
       storyboardShots: shots
         .filter((shot) => shot.id !== shotId)
         .map((shot, index) => ({ ...shot, index: index + 1 })),
@@ -3073,17 +3250,32 @@ function ShotListNode({ node, onLoadImage, onUpdate, references }: Readonly<{
 
   return (
     <div className="shot-list-node-body">
-      <div className="shot-list-summary"><span>{shots.length > 0 ? `${shots.length} 个分镜提示词` : '空白分镜节点'}</span><button disabled={shots.length >= 12} onClick={addShot} type="button"><Plus size={12}/>{shots.length >= 12 ? '已达上限' : '新增镜头'}</button></div>
+      <ConnectedReferenceStrip emptyLabel="未连接参考图" mentionHint="" onLoadImage={onLoadImage} onRemove={onRemoveReference} references={references}/>
+      <div className="shot-list-summary"><label><input aria-label="选择全部镜头" type="checkbox" disabled={!shots.length} checked={allSelected}
+        ref={(input) => { if (input) input.indeterminate = selected.size > 0 && !allSelected }}
+        onChange={(event) => onUpdate({ storyboardSelectedShotIds: event.target.checked ? shots.map((shot) => shot.id) : [] })}/>
+        <span>{shots.length} 镜 · {totalDuration} / 60 秒</span></label><button disabled={shots.length >= 12 || totalDuration >= MAX_STORYBOARD_DURATION} onClick={addShot} type="button" title="新增镜头"><Plus size={12}/>新增</button></div>
+      {overDuration && <div className="shot-list-duration-error" role="alert"><span>总时长不能超过 60 秒</span><button type="button" onClick={() => onUpdate({ storyboardShots: fitStoryboardDurations(shots) })}><Check size={12}/>调整至 60 秒</button></div>}
       {shots.length === 0
         ? <div className="shot-list-empty"><LayoutGrid size={22}/><strong>还没有分镜</strong><span>点击“新增镜头”开始编辑</span></div>
         : <div className="storyboard-shot-list">
             {shots.map((shot) => (
-              <section key={shot.id}>
-                <div className="shot-list-item-header"><b>{shot.index}</b><input aria-label={`镜头 ${shot.index} 标题`} onChange={(event) => updateShot(shot.id, { title: event.target.value })} value={shot.title}/><label><input aria-label={`镜头 ${shot.index} 时长`} max={60} min={1} onChange={(event) => updateShot(shot.id, { durationSeconds: Math.max(1, Math.min(60, Number(event.target.value) || 1)) })} type="number" value={shot.durationSeconds}/>秒</label><button aria-label={`删除镜头 ${shot.index}`} className="shot-list-delete-button" onClick={() => removeShot(shot.id)} title="删除这个镜头" type="button"><Trash2 size={12}/></button></div>
+              <section key={shot.id} className={selected.has(shot.id) ? 'is-selected-shot' : ''}>
+                <div className="shot-list-item-header">
+                  <input className="shot-selection-checkbox" aria-label={`选择镜头 ${shot.index}`} checked={selected.has(shot.id)} type="checkbox" onChange={(event) => onUpdate({
+                    storyboardSelectedShotIds: shots.filter((item) => item.id === shot.id ? event.target.checked : selected.has(item.id)).map((item) => item.id),
+                  })}/>
+                  <b>{shot.index}</b><input aria-label={`镜头 ${shot.index} 标题`} maxLength={200} onChange={(event) => updateShot(shot.id, { title: event.target.value })} value={shot.title}/>
+                  <label><input aria-label={`镜头 ${shot.index} 时长`} max={Math.max(1, MAX_STORYBOARD_DURATION - totalDuration + shot.durationSeconds)} min={1} step={1} onChange={(event) => updateShot(shot.id, {
+                    durationSeconds: Math.max(1, Math.min(Math.max(1, MAX_STORYBOARD_DURATION - totalDuration + shot.durationSeconds), Math.floor(Number(event.target.value)) || 1)),
+                  })} type="number" value={shot.durationSeconds}/>秒</label>
+                  <button aria-label={`重新生成镜头 ${shot.index} 提示词`} className="shot-list-regenerate-button" disabled={Boolean(regeneratingShotId) || overDuration || !chatModels.some((model) => model.key === (node.modelKey ?? defaultChatModelKey))} onClick={() => onRegenerate(shot.id)} title="重新生成这个镜头的提示词" type="button">{regeneratingShotId === shot.id ? <LoaderCircle className="is-spinning" size={12}/> : <RefreshCw size={12}/>}</button>
+                  <button aria-label={`删除镜头 ${shot.index}`} className="shot-list-delete-button" onClick={() => removeShot(shot.id)} title="删除这个镜头" type="button"><Trash2 size={12}/></button>
+                </div>
                 <ReferenceMentionTextarea
                   ariaLabel={`镜头 ${shot.index} 提示词`}
                   className="shot-reference-mention-editor"
-                  onChange={(value) => updateShot(shot.id, { prompt: value })}
+                  onChange={(value) => updateShot(shot.id, { prompt: value.slice(0, 10_000) })}
                   onLoadImage={onLoadImage}
                   placeholder="描述这一镜的画面、动作、镜头与光线…"
                   references={references}
@@ -3092,6 +3284,15 @@ function ShotListNode({ node, onLoadImage, onUpdate, references }: Readonly<{
               </section>
             ))}
           </div>}
+      <label className="shot-list-model">对话模型<select aria-label="单镜对话模型" onChange={(event) => onUpdate({ modelKey: event.target.value || undefined })} value={node.modelKey ?? ''}>
+        <option value="">跟随默认 · {chatModels.find((model) => model.key === defaultChatModelKey)?.label ?? '未配置'}</option>
+        {node.modelKey && !chatModels.some((model) => model.key === node.modelKey) && <option value={node.modelKey}>当前模型（不可用）</option>}
+        {chatModels.map((model) => <option value={model.key} key={model.key}>{model.label}</option>)}
+      </select></label>
+      <button className="shot-list-create-videos" disabled={!selected.size || overDuration || shots.some((shot) => selected.has(shot.id) && !shot.prompt.trim())} onClick={onCreateVideos} type="button">
+        <Video size={13}/>
+        {`按所选分镜创建视频节点 · ${selected.size} 镜`}
+      </button>
     </div>
   )
 }
@@ -3364,10 +3565,19 @@ function CanvasVideoNode({ defaultVideoModelKey, generationNow, node, onGenerate
 }>) {
   const effectiveModelKey = node.modelKey ?? defaultVideoModelKey
   const effectiveVideoModel = videoModels.find((model) => model.key === effectiveModelKey)
-  const videoOptions = videoGenerationOptionsForModel(modelCapabilityKey(effectiveModelKey, effectiveVideoModel?.capabilityModelId), effectiveVideoModel?.adapterId)
-  const selectedDuration = node.videoDuration !== undefined && videoOptions.durations.includes(node.videoDuration) ? node.videoDuration : 5
+  const capabilityKey = modelCapabilityKey(effectiveModelKey, effectiveVideoModel?.capabilityModelId)
+  const baseOptions = videoGenerationOptionsForModel(capabilityKey, effectiveVideoModel?.adapterId)
+  const selectedPrompt = node.videoPromptId ? videoPromptOptions.find((option) => option.id === node.videoPromptId) : videoPromptOptions[0]
+  const { duration: selectedDuration, targetDuration, sourceDuration, adjusted } = resolveVideoDuration(node, selectedPrompt, effectiveVideoModel ? baseOptions : undefined)
+  const videoOptions = videoGenerationOptionsForModel(capabilityKey, effectiveVideoModel?.adapterId, selectedDuration)
   const selectedResolution = node.videoResolution !== undefined && videoOptions.resolutions.includes(node.videoResolution) ? node.videoResolution : videoOptions.resolutions.includes('720P') ? '720P' : videoOptions.resolutions[0]
-  const selectedPrompt = videoPromptOptions.find((option) => option.id === node.videoPromptId) ?? videoPromptOptions[0]
+  const durationSourceLabel = selectedPrompt?.durationSource === 'storyboard-shot' ? '分镜描述' : '视频描述'
+  const followsDescription = sourceDuration !== undefined && node.videoDuration === undefined
+  const [durationInput, setDurationInput] = useState(String(node.videoDuration ?? selectedDuration))
+  useEffect(() => { setDurationInput(String(node.videoDuration ?? selectedDuration)) }, [node.videoDuration, selectedDuration])
+  const manualDurationValid = followsDescription || (durationInput.trim() !== '' && Number.isInteger(Number(durationInput)) && Number(durationInput) >= 1 && Number(durationInput) <= MAX_VIDEO_GENERATION_DURATION)
+  const manualDurationUnsupported = node.videoDuration !== undefined && effectiveVideoModel && !videoOptions.durations.includes(node.videoDuration)
+  const defaultVideoModel = videoModels.find((model) => model.key === defaultVideoModelKey)
   const usesOnlyFirstReference = effectiveModelKey.includes(':MiniMax-Hailuo-')
   const pending = node.generationStatus === 'queued' || node.generationStatus === 'generating'
   const elapsedSeconds = generationElapsedSeconds(
@@ -3395,6 +3605,7 @@ function CanvasVideoNode({ defaultVideoModelKey, generationNow, node, onGenerate
           value={selectedPrompt?.id ?? ''}
         >
           {videoPromptOptions.length === 0 && <option value="">请连接提示词或分镜节点</option>}
+          {videoPromptOptions.length > 0 && !selectedPrompt && <option value="">原提示词或镜头已删除，请重新选择</option>}
           {videoPromptOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
         </select>
       </label>
@@ -3407,13 +3618,27 @@ function CanvasVideoNode({ defaultVideoModelKey, generationNow, node, onGenerate
         onRemove={onRemoveReference}
         references={referenceImages}
       />
-      <label>模型<select onChange={(event) => onUpdate({ modelKey: event.target.value || undefined })} value={node.modelKey ?? ''}><option value="">跟随默认 · {videoModels.find((model) => model.key === defaultVideoModelKey)?.label ?? '视频模型'}</option>{node.modelKey && !videoModels.some((model) => model.key === node.modelKey) && <option value={node.modelKey}>当前固定模型（不可用）</option>}{videoModels.map((model) => <option key={model.key} value={model.key}>{model.label}</option>)}</select></label>
+      <label>模型<select onChange={(event) => onUpdate({ modelKey: event.target.value || undefined })} value={node.modelKey ?? ''}><option value="">{defaultVideoModel ? `跟随默认 · ${defaultVideoModel.label}` : '未设置可用默认视频模型'}</option>{node.modelKey && !videoModels.some((model) => model.key === node.modelKey) && <option value={node.modelKey}>当前固定模型（不可用）</option>}{videoModels.map((model) => <option key={model.key} value={model.key}>{model.label}</option>)}</select></label>
+      {sourceDuration !== undefined && <label className="video-duration-mode">时长模式<select aria-label="视频时长模式" onChange={(event) => onUpdate({ videoDuration: event.target.value === 'description' ? undefined : Math.round(targetDuration) })} value={followsDescription ? 'description' : 'manual'}><option value="description">默认 · 跟随{durationSourceLabel}</option><option value="manual">手动输入</option></select></label>}
       <div className="video-fields">
-        <label>时长<select onChange={(event) => onUpdate({ videoDuration: Number(event.target.value) })} value={selectedDuration}>{videoOptions.durations.map((duration) => <option key={duration} value={duration}>{duration} 秒</option>)}</select></label>
+        <label>时长（秒）<input aria-label="视频时长" max={MAX_VIDEO_GENERATION_DURATION} min={1} onBlur={() => {
+          if (followsDescription) return
+          const value = Math.max(1, Math.min(MAX_VIDEO_GENERATION_DURATION, Math.round(Number(durationInput) || node.videoDuration || 5)))
+          setDurationInput(String(value))
+          onUpdate({ videoDuration: value })
+        }} onChange={(event) => {
+          setDurationInput(event.target.value)
+          const value = event.target.valueAsNumber
+          if (Number.isInteger(value) && value >= 1 && value <= MAX_VIDEO_GENERATION_DURATION) onUpdate({ videoDuration: value })
+        }} readOnly={followsDescription} step={followsDescription ? 'any' : 1} type="number" value={followsDescription ? Number(targetDuration.toFixed(2)) : durationInput}/></label>
         <label>清晰度<select onChange={(event) => onUpdate({ videoResolution: event.target.value as VideoGenerationResolution })} value={selectedResolution}>{videoOptions.resolutions.map((resolution) => <option key={resolution} value={resolution}>{resolution}</option>)}</select></label>
         <label>比例<select onChange={(event) => onUpdate({ videoRatio: event.target.value as VideoGenerationRatio })} value={node.videoRatio ?? '16:9'}><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option><option value="adaptive">自适应</option></select></label>
       </div>
-      <button className="generate-button" disabled={pending || videoModels.length === 0 || !selectedPrompt} onClick={onGenerate} type="button">{pending ? <LoaderCircle className="is-spinning" size={14}/> : <Play fill="currentColor" size={14}/>} {pending ? `生成中 · ${elapsedSeconds} 秒` : node.videoFileName ? '重新生成视频' : '生成视频'}</button>
+      {!effectiveVideoModel && <p className="video-duration-note" role="status">尚未配置可用视频模型，生成时长待匹配</p>}
+      {sourceDuration !== undefined && sourceDuration > MAX_VIDEO_GENERATION_DURATION && followsDescription && <p className="video-duration-note" role="status">{durationSourceLabel} {Number(sourceDuration.toFixed(2))} 秒，单个视频节点上限 {MAX_VIDEO_GENERATION_DURATION} 秒</p>}
+      {effectiveVideoModel && adjusted && followsDescription && <p className="video-duration-note" role="status">{durationSourceLabel} {Number(sourceDuration?.toFixed(2))} 秒，当前模型可生成 {selectedDuration} 秒</p>}
+      {manualDurationUnsupported && <p className="video-duration-note" role="alert">当前模型不支持 {node.videoDuration} 秒，请调整时长或更换模型；支持 {videoOptions.durations.join('、')} 秒</p>}
+      <button className="generate-button" disabled={pending || !effectiveVideoModel || !selectedPrompt || !manualDurationValid || Boolean(manualDurationUnsupported)} onClick={onGenerate} type="button">{pending ? <LoaderCircle className="is-spinning" size={14}/> : <Play fill="currentColor" size={14}/>} {pending ? `生成中 · ${elapsedSeconds} 秒` : node.videoFileName ? '重新生成视频' : '生成视频'}</button>
     </div>
   )
 }
@@ -3607,13 +3832,15 @@ function NodeMenu({ onAdd }: Readonly<{ onAdd: (type: CanvasNodeType) => void }>
   )
 }
 
-function ConnectionNodeMenu({ node, onAdd, onClose, options, side }: Readonly<{
+function ConnectionNodeMenu({ node, onAdd, onClose, onCreateShotVideos, options, side }: Readonly<{
   node: CanvasNodeData
   onAdd: (type: CanvasNodeType) => void
   onClose: () => void
+  onCreateShotVideos?: () => void
   options: typeof nodeTypes
   side: 'input' | 'output'
 }>) {
+  const selectedShotCount = (node.storyboardShots ?? []).filter((shot) => node.storyboardSelectedShotIds?.includes(shot.id)).length
   return (
     <div className="connection-node-menu">
       <header>
@@ -3621,6 +3848,11 @@ function ConnectionNodeMenu({ node, onAdd, onClose, options, side }: Readonly<{
         <button aria-label="关闭节点选择" onClick={onClose} title="关闭" type="button"><X size={14}/></button>
       </header>
       <div className="connection-node-options">
+        {onCreateShotVideos && <button disabled={selectedShotCount === 0} onClick={onCreateShotVideos} type="button">
+          <span className="node-type-icon type-video"><Video size={17}/></span>
+          <span><b>按所选分镜创建视频节点</b><small>{selectedShotCount > 0 ? `已选 ${selectedShotCount} 镜 · 每镜一个节点` : '尚未选择分镜'}</small></span>
+          <ChevronRight size={14}/>
+        </button>}
         {options.map(({ type, label, description, icon: Icon }) => (
           <button key={type} onClick={() => onAdd(type)} type="button">
             <span className={`node-type-icon type-${type}`}><Icon size={17}/></span>
@@ -3713,7 +3945,7 @@ function createNodeData(
   videoModels: ReadonlyArray<CanvasImageModelOption>,
 ): CanvasNodeData {
   const count = document.nodes.filter((node) => node.type === type).length + 1
-  const labels: Record<CanvasNodeType, string> = { prompt: '创意提示词', storyboard: '分镜提示词', 'shot-list': '分镜节点', generator: '图像生成', compositor: '图片合成', image: '图片素材', 'layer-split': '图层拆分', 'reference-folder': '参考图文件夹', note: '新便签', chat: 'AI 对话', video: '视频生成', 'video-reference': '视频素材', audio: '语音生成' }
+  const labels: Record<CanvasNodeType, string> = { prompt: '创意提示词', dialogue: '台词', storyboard: '分镜提示词', 'shot-list': '分镜节点', generator: '图像生成', compositor: '图片合成', image: '图片素材', 'layer-split': '图层拆分', 'reference-folder': '参考图文件夹', note: '新便签', chat: 'AI 对话', video: '视频生成', 'video-reference': '视频素材', audio: '语音生成' }
   const defaultImageModel = imageModels.find((model) => model.key === defaultImageModelKey)
   const defaultImageModelName = defaultImageModel?.label ?? '默认图片模型'
   const defaultImageSize = defaultImageGenerationSizeForModel(modelCapabilityKey(defaultImageModelKey, defaultImageModel?.capabilityModelId), defaultImageModel?.adapterId)
@@ -3726,7 +3958,7 @@ function createNodeData(
     ...(type === 'generator' || type === 'compositor'
       ? { imageSize: defaultImageSize, generationCount: 1 as const }
       : type === 'video'
-        ? { videoDuration: 5, videoResolution: '768P' as const, videoRatio: '16:9' as const, title: `${labels[type]} ${count} · 跟随默认 · ${defaultVideoModelName}` }
+        ? { videoResolution: '768P' as const, videoRatio: '16:9' as const, title: `${labels[type]} ${count} · 跟随默认 · ${defaultVideoModelName}` }
       : type === 'storyboard'
         ? { storyboardShotCount: 4 }
       : type === 'shot-list'
@@ -3857,6 +4089,7 @@ function nodeIcon(type: CanvasNodeType) {
 function defaultSubtitle(type: CanvasNodeType): string {
   const subtitles: Record<CanvasNodeType, string> = {
     prompt: '在这里输入你的创意描述...',
+    dialogue: '',
     storyboard: '',
     'shot-list': '',
     generator: 'GPT Image 2 · 1024 × 1024',
@@ -3874,7 +4107,7 @@ function defaultSubtitle(type: CanvasNodeType): string {
 }
 
 function defaultColor(type: CanvasNodeType): string {
-  const colors: Record<CanvasNodeType, string> = { prompt: '#aaff00', storyboard: '#f59e0b', 'shot-list': '#fbbf24', generator: '#7c5cff', compositor: '#d879ff', image: '#23c8ff', 'layer-split': '#2dd4bf', 'reference-folder': '#38bdf8', note: '#ffdb5c', chat: '#fb7185', video: '#f97316', 'video-reference': '#38bdf8', audio: '#14b8a6' }
+  const colors: Record<CanvasNodeType, string> = { prompt: '#aaff00', dialogue: '#fb7185', storyboard: '#f59e0b', 'shot-list': '#fbbf24', generator: '#7c5cff', compositor: '#d879ff', image: '#23c8ff', 'layer-split': '#2dd4bf', 'reference-folder': '#38bdf8', note: '#ffdb5c', chat: '#fb7185', video: '#f97316', 'video-reference': '#38bdf8', audio: '#14b8a6' }
   return colors[type]
 }
 
@@ -4035,7 +4268,7 @@ function findConnectedPromptTexts(document: CanvasDocument, source: CanvasNodeDa
     .map((connection) => connection.from))
   return document.nodes.flatMap((node): ReadonlyArray<string> => {
     if (!connectedSourceIds.has(node.id)) return []
-    if (node.type === 'prompt') return node.subtitle?.trim() ? [node.subtitle.trim()] : []
+    if (node.type === 'prompt' || node.type === 'dialogue') return node.subtitle?.trim() ? [node.subtitle.trim()] : []
     if (node.type === 'chat') {
       const reply = [...(node.chatMessages ?? [])].reverse().find((message) => message.role === 'assistant')
       return reply?.content.trim() ? [reply.content.trim()] : []
@@ -4044,30 +4277,6 @@ function findConnectedPromptTexts(document: CanvasDocument, source: CanvasNodeDa
       return (node.storyboardShots ?? []).map((shot) => shot.prompt.trim()).filter(Boolean)
     }
     return []
-  })
-}
-
-function findVideoPromptOptions(
-  document: CanvasDocument,
-  source: CanvasNodeData,
-): ReadonlyArray<ConnectedVideoPrompt> {
-  if (source.type !== 'video') return []
-  const connectedSourceIds = new Set(document.connections
-    .filter((connection) => connection.to === source.id)
-    .map((connection) => connection.from))
-  return document.nodes.flatMap((node): ReadonlyArray<ConnectedVideoPrompt> => {
-    if (!connectedSourceIds.has(node.id)) return []
-    if (node.type === 'prompt') {
-      const prompt = node.subtitle?.trim()
-      return prompt ? [{ id: node.id, label: node.title, prompt }] : []
-    }
-    if (node.type !== 'shot-list') return []
-    return (node.storyboardShots ?? []).flatMap((shot): ReadonlyArray<ConnectedVideoPrompt> => {
-      const prompt = shot.prompt.trim()
-      return prompt
-        ? [{ id: `${node.id}:${shot.id}`, label: `${node.title} · 第 ${shot.index} 镜 · ${shot.title || '未命名'}`, prompt }]
-        : []
-    })
   })
 }
 
@@ -4087,6 +4296,8 @@ function findMentionReferenceImages(
 ): ReadonlyArray<ConnectedReferenceImage> {
   if (source.type === 'compositor') return findConnectedReferenceImages(document, source)
   if (source.type !== 'prompt' && source.type !== 'shot-list') return []
+  const ownReferences = findDirectReferenceImages(document, source)
+  if (source.type === 'shot-list' && ownReferences.length > 0) return ownReferences
 
   const downstreamIds = new Set(document.connections
     .filter((connection) => connection.from === source.id)
@@ -4097,7 +4308,7 @@ function findMentionReferenceImages(
     return references.length > 0 ? [references] : []
   })
   const primaryReferences = referenceSets[0]
-  if (!primaryReferences) return []
+  if (!primaryReferences) return findConnectedReferenceImages(document, source)
   const primaryFileNames = primaryReferences.map((reference) => reference.fileName)
   const hasConflictingOrder = referenceSets.slice(1).some((references) =>
     !sameStringSequence(primaryFileNames, references.map((reference) => reference.fileName)),
@@ -4130,6 +4341,25 @@ function findConnectedReferenceImages(
   document: CanvasDocument,
   source: CanvasNodeData,
 ): ReadonlyArray<ConnectedReferenceImage> {
+  const promptOptions = source.type === 'video' ? findVideoPromptOptions(document, source) : []
+  const selectedPrompt = source.videoPromptId ? promptOptions.find((option) => option.id === source.videoPromptId) : promptOptions[0]
+  const promptIds = source.type === 'video'
+    ? new Set(selectedPrompt ? [selectedPrompt.sourceNodeId] : [])
+    : new Set(document.connections.filter((connection) => connection.to === source.id).map((connection) => connection.from))
+  const inherited = source.type === 'video' || source.type === 'generator' || source.type === 'compositor'
+    ? document.nodes.filter((node) => promptIds.has(node.id) && (node.type === 'prompt' || node.type === 'shot-list'))
+      .flatMap((node) => findDirectReferenceImages(document, node))
+    : []
+  const unique = new Map<string, ConnectedReferenceImage>()
+  for (const reference of [...inherited, ...findDirectReferenceImages(document, source)]) {
+    if (!unique.has(reference.fileName)) unique.set(reference.fileName, reference)
+  }
+  return [...unique.values()].slice(0, 16)
+}
+
+function findDirectReferenceImages(
+  document: CanvasDocument, source: CanvasNodeData,
+): ReadonlyArray<ConnectedReferenceImage> {
   const connectedImageIds = new Set(document.connections
     .filter((connection) => connection.to === source.id)
     .map((connection) => connection.from))
@@ -4137,7 +4367,7 @@ function findConnectedReferenceImages(
     if (!connectedImageIds.has(node.id)) return []
     if (node.type === 'image') {
       return node.imageFileName
-        ? [{ key: `${node.id}:${node.imageFileName}`, fileName: node.imageFileName, sourceNodeId: node.id }]
+        ? [{ key: `${node.id}:${node.imageFileName}`, fileName: node.imageFileName, sourceNodeId: node.id, connectionTargetId: source.id }]
         : []
     }
     if (node.type !== 'reference-folder') return []
@@ -4153,6 +4383,7 @@ function findConnectedReferenceImages(
       key: `${node.id}:${fileName}`,
       fileName,
       sourceNodeId: node.id,
+      connectionTargetId: source.id,
     }))
   })
   const uniqueReferences = new Map<string, ConnectedReferenceImage>()
@@ -4166,8 +4397,24 @@ function reconcileReferenceMentions(
   previous: CanvasDocument,
   next: CanvasDocument,
 ): CanvasDocument {
-  let nodes = next.nodes
   let changed = false
+  const remappedSourceIds = new Set<string>()
+  let nodes = next.nodes.map((node) => {
+    if (node.type !== 'prompt' && node.type !== 'shot-list') return node
+    const previousNode = previous.nodes.find((candidate) => candidate.id === node.id)
+    const before = previousNode ? findDirectReferenceImages(previous, previousNode).map((reference) => reference.fileName) : []
+    const after = findDirectReferenceImages(next, node).map((reference) => reference.fileName)
+    if (node.type === 'shot-list') {
+      const storyboardShots = (node.storyboardShots ?? []).map((shot) => ({ ...shot, prompt: remapReferenceMentions(shot.prompt, before, after) }))
+      if (!storyboardShots.some((shot, index) => shot.prompt !== node.storyboardShots?.[index]?.prompt)) return node
+      changed = true
+      return { ...node, storyboardShots }
+    }
+    const subtitle = remapReferenceMentions(node.subtitle ?? '', before, after)
+    if (subtitle === (node.subtitle ?? '')) return node
+    changed = true
+    return { ...node, subtitle }
+  })
   for (const target of next.nodes) {
     if (target.type !== 'generator' && target.type !== 'compositor' && target.type !== 'video') continue
     const previousTarget = previous.nodes.find((node) => node.id === target.id)
@@ -4188,7 +4435,12 @@ function reconcileReferenceMentions(
           return { ...node, subtitle }
         }
       }
-      if (!promptSourceIds.has(node.id)) return node
+      if (!promptSourceIds.has(node.id) || remappedSourceIds.has(node.id)) return node
+      if (node.type === 'prompt' || node.type === 'shot-list') {
+        const previousNode = previous.nodes.find((candidate) => candidate.id === node.id)
+        if (findDirectReferenceImages(next, node).length > 0 || (previousNode && findDirectReferenceImages(previous, previousNode).length > 0)) return node
+        remappedSourceIds.add(node.id)
+      }
       if (node.type === 'prompt') {
         const subtitle = remapReferenceMentions(node.subtitle ?? '', previousFileNames, nextFileNames)
         if (subtitle !== (node.subtitle ?? '')) {
@@ -4217,12 +4469,13 @@ function remapReferenceMentions(
   previousFileNames: ReadonlyArray<string>,
   nextFileNames: ReadonlyArray<string>,
 ): string {
+  if (sameStringSequence(previousFileNames, nextFileNames)) return prompt
   return prompt.replace(/@参考图\s*(\d+)/g, (mention, rawIndex: string) => {
     const previousFileName = previousFileNames[Number(rawIndex) - 1]
     if (!previousFileName) return mention
     const nextIndex = nextFileNames.indexOf(previousFileName)
     return nextIndex >= 0 ? `@参考图${nextIndex + 1}` : ''
-  }).replace(/[ \t]{2,}/g, ' ')
+  })
 }
 
 function sameStringSequence(
@@ -4234,7 +4487,7 @@ function sameStringSequence(
 
 function isQueuedGenerationTask(document: CanvasDocument, task: PendingGenerationTask): boolean {
   return document.id === task.documentId && document.nodes.some((node) =>
-    node.id === task.nodeId && node.generationStatus === 'queued',
+    node.id === task.nodeId && node.generationStatus === 'queued' && node.generationStartedAt === task.startedAt,
   )
 }
 
@@ -4352,6 +4605,7 @@ function findGenerationNodePositions(
   source: CanvasNodeData,
   count: number,
   resultSize?: Readonly<{ width: number; height: number }>,
+  layout: 'column' | 'forward-column' = 'column',
 ): ReadonlyArray<CanvasPoint> {
   const resultDimensions = resultSize ?? nodeDimensions({ id: 'result-template', type: 'image', title: '', x: 0, y: 0 })
   const occupied = document.nodes.map((node) => ({ ...nodeDimensions(node), x: node.x, y: node.y }))
@@ -4368,7 +4622,7 @@ function findGenerationNodePositions(
         const direction = slot === 0 || slot % 2 === 1 ? 1 : -1
         const candidate = {
           x: Math.round(originX + column * horizontalStep),
-          y: Math.round(source.y + distance * direction),
+          y: Math.round(source.y + (layout === 'forward-column' ? slot * verticalStep : distance * direction)),
         }
         const candidateBounds = { ...candidate, ...resultDimensions }
         if (!occupied.some((bounds) => rectanglesOverlap(candidateBounds, bounds, 24))) {
@@ -4445,6 +4699,7 @@ function topologicalNodeIds(document: CanvasDocument): ReadonlyArray<string> {
 function workflowFailureMessage(type: CanvasNodeType): string {
   const messages: Readonly<Record<CanvasNodeType, string>> = {
     prompt: '提示词为空',
+    dialogue: '台词识别失败，请重试或手动填写台词',
     storyboard: '分镜生成失败',
     'shot-list': '分镜节点没有可用提示词',
     generator: '图片生成失败',

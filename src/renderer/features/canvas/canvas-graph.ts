@@ -26,6 +26,7 @@ export type GroupImageSelectionResult =
 
 const defaultWidths: Readonly<Record<CanvasNodeType, number>> = {
   prompt: 272,
+  dialogue: 380,
   storyboard: 360,
   'shot-list': 380,
   generator: 272,
@@ -42,6 +43,7 @@ const defaultWidths: Readonly<Record<CanvasNodeType, number>> = {
 
 const defaultHeights: Readonly<Record<CanvasNodeType, number>> = {
   prompt: 199,
+  dialogue: 250,
   storyboard: 500,
   'shot-list': 500,
   generator: 282,
@@ -52,23 +54,24 @@ const defaultHeights: Readonly<Record<CanvasNodeType, number>> = {
   note: 162,
   chat: 400,
   video: 438,
-  'video-reference': 370,
+  'video-reference': 460,
   audio: 370,
 }
 
 const allowedTargets: Readonly<Record<CanvasNodeType, ReadonlySet<CanvasNodeType>>> = {
   prompt: new Set(['generator', 'compositor', 'image', 'chat', 'video', 'audio', 'storyboard']),
+  dialogue: new Set(['video', 'audio']),
   storyboard: new Set(['shot-list']),
   'shot-list': new Set(['generator', 'video', 'audio']),
   generator: new Set(['image']),
   compositor: new Set(['image']),
-  image: new Set(['generator', 'compositor', 'layer-split', 'reference-folder', 'video']),
+  image: new Set(['prompt', 'shot-list', 'generator', 'compositor', 'layer-split', 'reference-folder', 'video']),
   'layer-split': new Set(['image']),
-  'reference-folder': new Set(['generator', 'compositor', 'video']),
+  'reference-folder': new Set(['prompt', 'shot-list', 'generator', 'compositor', 'video']),
   note: new Set(),
   chat: new Set(['prompt', 'generator', 'audio', 'storyboard']),
   video: new Set(['image']),
-  'video-reference': new Set(['prompt']),
+  'video-reference': new Set(['prompt', 'dialogue']),
   audio: new Set(),
 }
 
@@ -170,9 +173,27 @@ export function duplicateSelection(
       id,
       generationBatchId: undefined,
       generationBatchIndex: undefined,
+      ...(node.type === 'video' && (node.generationStatus === 'queued' || node.generationStatus === 'generating') ? {
+        generationStatus: undefined,
+        generationStartedAt: undefined,
+        generationCompletedAt: undefined,
+        generationError: undefined,
+      } : {}),
       x: Math.round(node.x + offset.x),
       y: Math.round(node.y + offset.y),
     }
+  }).map((node) => {
+    if (node.type !== 'video' || !node.videoPromptId) return node
+    const copiedPromptId = idMap.get(node.videoPromptId)
+    if (copiedPromptId) return { ...node, videoPromptId: copiedPromptId }
+    for (const source of sourceNodes) {
+      const shot = source.type === 'shot-list'
+        ? source.storyboardShots?.find((candidate) => `${source.id}:${candidate.id}` === node.videoPromptId)
+        : undefined
+      const copiedSourceId = shot ? idMap.get(source.id) : undefined
+      if (shot && copiedSourceId) return { ...node, videoPromptId: `${copiedSourceId}:${shot.id}` }
+    }
+    return node
   })
   const duplicatedConnections = document.connections.flatMap((connection) => {
     const from = idMap.get(connection.from)
@@ -217,7 +238,7 @@ export function groupImageSelection(
   const targetIds = [...new Set(document.connections.flatMap((connection) => {
     if (!selectedImageIds.has(connection.from)) return []
     const target = document.nodes.find((node) => node.id === connection.to)
-    return target && (target.type === 'generator' || target.type === 'compositor' || target.type === 'video')
+    return target && (target.type === 'prompt' || target.type === 'shot-list' || target.type === 'generator' || target.type === 'compositor' || target.type === 'video')
       ? [target.id]
       : []
   }))]
