@@ -76,10 +76,11 @@ import {
   UPDATE_IPC_CHANNELS,
 } from '../shared/contracts/ipc-channels'
 import { isCanvasDocument } from '../shared/domain/canvas-document'
+import { isGenerateStoryboardRequest } from '../shared/domain/storyboard'
 import { ARK_CONSOLE_URLS } from '../shared/domain/ark-models'
 import { isAnalyzeVideoRequest, isImportVideosRequest, isStoredVideoFileName, MAX_VIDEO_IMPORT_COUNT } from '../shared/domain/video-analysis'
 import { VideoImportError } from './infrastructure/remote-video-client'
-import { findBuiltinModelByKey, isImageGenerationSize, type ModelRoutes, type ProviderAdapterId } from '../shared/domain/models'
+import { findBuiltinModelByKey, isImageGenerationSize, MAX_VIDEO_GENERATION_DURATION, type ModelRoutes, type ProviderAdapterId } from '../shared/domain/models'
 import { AppState, ProviderSecretUnavailableError } from './application/app-state'
 import {
   ImageGenerationService,
@@ -120,7 +121,7 @@ import {
 } from './application/library-image-import-service'
 import { AppDataMigrationError } from './infrastructure/app-data-layout'
 import { DRAW_CANVAS_RELEASES_URL } from './infrastructure/github-release-client'
-import { ProviderRequestError, testProvider } from './infrastructure/provider-client'
+import { discoverProviderModels, ProviderRequestError, testProvider } from './infrastructure/provider-client'
 
 const appState = new AppState()
 const imageGenerationService = new ImageGenerationService(appState)
@@ -447,25 +448,6 @@ function isGenerateChatReplyRequest(value: unknown): value is GenerateChatReplyR
   )
 }
 
-function isGenerateStoryboardRequest(value: unknown): value is GenerateStoryboardRequest {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const request = value as Partial<GenerateStoryboardRequest>
-  return (
-    typeof request.theme === 'string' &&
-    request.theme.trim().length > 0 &&
-    request.theme.length <= 20_000 &&
-    typeof request.shotCount === 'number' &&
-    Number.isInteger(request.shotCount) &&
-    request.shotCount >= 2 &&
-    request.shotCount <= 12 &&
-    (request.modelKey === undefined || (
-      typeof request.modelKey === 'string' &&
-      request.modelKey.length > 0 &&
-      request.modelKey.length <= 400
-    ))
-  )
-}
-
 function isGenerateVideoRequest(value: unknown): value is GenerateVideoRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const request = value as Partial<GenerateVideoRequest>
@@ -477,7 +459,7 @@ function isGenerateVideoRequest(value: unknown): value is GenerateVideoRequest {
       typeof request.modelKey === 'string' && request.modelKey.length > 0 && request.modelKey.length <= 400
     )) &&
     typeof request.duration === 'number' && Number.isInteger(request.duration) &&
-    request.duration >= 4 && request.duration <= 30 &&
+    request.duration >= 1 && request.duration <= MAX_VIDEO_GENERATION_DURATION &&
     (request.resolution === '480P' || request.resolution === '720P' || request.resolution === '768P' || request.resolution === '1080P' || request.resolution === '2K' || request.resolution === '4K') &&
     (request.ratio === '16:9' || request.ratio === '9:16' || request.ratio === '1:1' || request.ratio === 'adaptive') &&
     isImageReferenceFileNames(request.referenceImageFileNames, 12)
@@ -807,10 +789,9 @@ function registerIpc(): void {
       if (!isProviderId(request?.id)) return failure('INVALID_INPUT', 'API 服务标识无效')
       try {
         const provider = await appState.getProvider(request.id)
-        if (provider.adapterId === 'volcengine') return failure('UNSUPPORTED_PROVIDER', '火山方舟模型列表需要 Access Key 鉴权，请在官方服务中选择并添加模型')
         const apiKey = await appState.loadProviderApiKey(request.id)
         if (!apiKey) return failure('INVALID_INPUT', '请先保存 API Key')
-        const result = await testProvider(
+        const result = await discoverProviderModels(
           provider.adapterId,
           provider.baseUrl,
           apiKey,
@@ -1393,7 +1374,7 @@ function registerIpc(): void {
     GENERATION_IPC_CHANNELS.generateStoryboard,
     trustedHandler(async (request: GenerateStoryboardRequest) => {
       if (!isGenerateStoryboardRequest(request)) {
-        return failure('INVALID_INPUT', '请输入主题并选择 2～12 个分镜')
+        return failure('INVALID_INPUT', '请输入主题并选择 2～12 个分镜，或重新生成一个有效镜头；整组时长不能超过 60 秒')
       }
       try {
         return success(await textGenerationService.storyboard({

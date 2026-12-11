@@ -189,7 +189,7 @@ export type SetProviderModelEnabledRequest = Readonly<{
 
 export type RemoveProviderModelRequest = Readonly<{ key: string }>
 
-export type CanvasNodeType = 'prompt' | 'storyboard' | 'shot-list' | 'generator' | 'compositor' | 'image' | 'layer-split' | 'reference-folder' | 'note' | 'chat' | 'video' | 'video-reference' | 'audio'
+export type CanvasNodeType = 'prompt' | 'dialogue' | 'storyboard' | 'shot-list' | 'generator' | 'compositor' | 'image' | 'layer-split' | 'reference-folder' | 'note' | 'chat' | 'video' | 'video-reference' | 'audio'
 export type CanvasGenerationStatus = 'queued' | 'generating' | 'succeeded' | 'failed'
 export type CanvasWorkflowStatus = 'idle' | 'running' | 'succeeded' | 'failed' | 'skipped'
 export type ImageGenerationCount = 1 | 2 | 3 | 4
@@ -268,8 +268,14 @@ export type CanvasNodeData = Readonly<{
   chatMessages?: ReadonlyArray<CanvasChatMessage>
   storyboardShotCount?: number
   storyboardShots?: ReadonlyArray<StoryboardShot>
+  storyboardSelectedShotIds?: ReadonlyArray<string>
   videoFileName?: string
   videoAnalysisPrompt?: string
+  sourceVideoDuration?: number
+  videoExtractDialogue?: boolean
+  videoDialogueModelKey?: string
+  videoAnalysisDialogue?: string
+  videoDialogueError?: string
   videoPromptId?: string
   videoDuration?: number
   videoResolution?: VideoGenerationResolution
@@ -409,6 +415,19 @@ export type AnalyzeVideoRequest = Readonly<{
   duration: number
   frames: ReadonlyArray<VideoAnalysisFrame>
   modelKey?: string
+  extractDialogue?: boolean
+  dialogueModelKey?: string
+  audio?: Uint8Array
+  audioError?: string
+}>
+
+export type VideoDialogueResult =
+  | Readonly<{ ok: true; content: string; modelKey: string; modelName: string }>
+  | Readonly<{ ok: false; error: string }>
+
+export type AnalyzedVideo = Readonly<GeneratedChatReply & {
+  duration: number
+  dialogue?: VideoDialogueResult
 }>
 
 export type ImportedVideoAsset = Readonly<{
@@ -429,6 +448,10 @@ export type GenerateStoryboardRequest = Readonly<{
   theme: string
   shotCount: number
   modelKey?: string
+  regenerateShot?: Readonly<{
+    shotId: string
+    shots: ReadonlyArray<StoryboardShot>
+  }>
 }>
 
 export type GeneratedStoryboard = Readonly<{
@@ -674,7 +697,7 @@ export type DesktopApi = Readonly<{
   generation: Readonly<{
     generateImage: (request: GenerateImageRequest) => Promise<DesktopResult<GeneratedImageResult>>
     analyzeImageLayers: (request: AnalyzeImageLayersRequest) => Promise<DesktopResult<AnalyzedImageLayers>>
-    analyzeVideo: (request: AnalyzeVideoRequest) => Promise<DesktopResult<GeneratedChatReply>>
+    analyzeVideo: (request: AnalyzeVideoRequest) => Promise<DesktopResult<AnalyzedVideo>>
     generateVideo: (request: GenerateVideoRequest) => Promise<DesktopResult<GeneratedVideoResult>>
     generateAudio: (request: GenerateAudioRequest) => Promise<DesktopResult<GeneratedAudioResult>>
     optimizePrompt: (request: OptimizePromptRequest) => Promise<DesktopResult<OptimizedPromptResult>>

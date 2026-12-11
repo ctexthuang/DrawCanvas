@@ -6,6 +6,7 @@ export type ProviderAdapterId = 'openai' | 'openai-sub2api' | 'apimart' | 'volce
 
 export type VideoGenerationResolution = '480P' | '720P' | '768P' | '1080P' | '2K' | '4K'
 export type VideoGenerationRatio = '16:9' | '9:16' | '1:1' | 'adaptive'
+export const MAX_VIDEO_GENERATION_DURATION = 120
 
 export type VideoGenerationOptions = Readonly<{
   durations: ReadonlyArray<number>
@@ -13,8 +14,11 @@ export type VideoGenerationOptions = Readonly<{
   maximumReferences: number
 }>
 
-export function videoGenerationOptionsForModel(modelKey: string, adapterId?: ProviderAdapterId): VideoGenerationOptions {
+export function videoGenerationOptionsForModel(modelKey: string, adapterId?: ProviderAdapterId, duration?: number): VideoGenerationOptions {
   const remoteId = modelKey.slice(modelKey.indexOf(':') + 1)
+  if (adapterId === 'minimax' && remoteId.startsWith('MiniMax-Hailuo-')) {
+    return { durations: [6, 10], resolutions: duration === 10 ? ['768P'] : ['768P', '1080P'], maximumReferences: 1 }
+  }
   if (adapterId === 'volcengine') {
     const preset = ARK_VIDEO_MODEL_PRESETS.find((model) => model.remoteModelId === remoteId)
     const isLegacy = remoteId.startsWith('doubao-seedance-1-')
@@ -127,6 +131,7 @@ export function modelCapabilityKey(key: string, capabilityModelId?: string): str
 
 export function inferModelKind(remoteModelId: string): ModelKind {
   const value = remoteModelId.toLowerCase()
+  if (/(?:^|\/)gpt-(?:audio(?:-mini)?|4o(?:-mini)?-audio-preview)(?:-\d{4}-\d{2}-\d{2})?$/.test(value)) return 'chat'
   if (/(speech|audio|voice|tts|music)/.test(value)) return 'audio'
   if (/(video|veo|sora|seedance|kling|wan.*video)/.test(value)) return 'video'
   if (/(image|seedream|flux|dall|midjourney|recraft|ideogram)/.test(value)) return 'image'

@@ -48,6 +48,7 @@ import {
   type CanvasImageLayerAnalysisOutcome,
   type CanvasAudioGenerationOutcome,
   type CanvasChatGenerationOutcome,
+  type CanvasVideoAnalysisOutcome,
   type CanvasPromptOptimizationOutcome,
   type CanvasStoryboardGenerationOutcome,
   type CanvasVideoGenerationOutcome,
@@ -686,7 +687,7 @@ export function App() {
       : { ok: false, error: result.error.message }
   }, [])
 
-  const analyzeCanvasVideo = useCallback(async (request: AnalyzeVideoRequest): Promise<CanvasChatGenerationOutcome> => {
+  const analyzeCanvasVideo = useCallback(async (request: AnalyzeVideoRequest): Promise<CanvasVideoAnalysisOutcome> => {
     if (!window.desktop) return { ok: false, error: '视频分析需要在 Electron 桌面端运行' }
     const result = await window.desktop.generation.analyzeVideo(request)
     return result.ok ? { ok: true, value: result.value } : { ok: false, error: result.error.message }

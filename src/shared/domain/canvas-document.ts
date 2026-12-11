@@ -5,10 +5,12 @@ import type {
   CanvasNodeType,
   RecentCanvasProject,
 } from '../contracts/desktop'
-import { isImageGenerationSize } from './models'
+import { isImageGenerationSize, MAX_VIDEO_GENERATION_DURATION } from './models'
+import { isStoryboardShot } from './storyboard'
 
 const canvasNodeTypes: ReadonlySet<CanvasNodeType> = new Set([
   'prompt',
+  'dialogue',
   'storyboard',
   'shot-list',
   'generator',
@@ -197,14 +199,25 @@ function isCanvasNode(value: unknown): value is CanvasNodeData {
       value.storyboardShots.length <= 12 &&
       value.storyboardShots.every(isStoryboardShot)
     )) &&
+    (value.storyboardSelectedShotIds === undefined || (
+      Array.isArray(value.storyboardSelectedShotIds) && value.storyboardSelectedShotIds.length <= 12 &&
+      new Set(value.storyboardSelectedShotIds).size === value.storyboardSelectedShotIds.length &&
+      value.storyboardSelectedShotIds.every((id: unknown) => typeof id === 'string' &&
+        Array.isArray(value.storyboardShots) && value.storyboardShots.some((shot: unknown) => isStoryboardShot(shot) && shot.id === id))
+    )) &&
     (value.videoFileName === undefined || isBoundedString(value.videoFileName, 260)) &&
     (value.videoAnalysisPrompt === undefined || isStringAtMost(value.videoAnalysisPrompt, 20_000)) &&
+    (value.sourceVideoDuration === undefined || (typeof value.sourceVideoDuration === 'number' && Number.isFinite(value.sourceVideoDuration) && value.sourceVideoDuration >= 0.01 && value.sourceVideoDuration <= 3600)) &&
+    (value.videoExtractDialogue === undefined || typeof value.videoExtractDialogue === 'boolean') &&
+    (value.videoDialogueModelKey === undefined || isBoundedString(value.videoDialogueModelKey, 400)) &&
+    (value.videoAnalysisDialogue === undefined || isStringAtMost(value.videoAnalysisDialogue, 20_000)) &&
+    (value.videoDialogueError === undefined || isStringAtMost(value.videoDialogueError, 1000)) &&
     (value.videoPromptId === undefined || isBoundedString(value.videoPromptId, 400)) &&
     (value.videoDuration === undefined || (
       typeof value.videoDuration === 'number' &&
       Number.isInteger(value.videoDuration) &&
-      value.videoDuration >= 4 &&
-      value.videoDuration <= 30
+      value.videoDuration >= 1 &&
+      value.videoDuration <= MAX_VIDEO_GENERATION_DURATION
     )) &&
     (value.videoResolution === undefined || value.videoResolution === '480P' || value.videoResolution === '720P' || value.videoResolution === '768P' || value.videoResolution === '1080P' || value.videoResolution === '2K' || value.videoResolution === '4K') &&
     (value.videoRatio === undefined || value.videoRatio === '16:9' || value.videoRatio === '9:16' || value.videoRatio === '1:1' || value.videoRatio === 'adaptive')
@@ -222,21 +235,6 @@ function isCanvasChatMessage(value: unknown): boolean {
     (value.role === 'user' || value.role === 'assistant') &&
     isBoundedString(value.content, 20_000) &&
     isBoundedString(value.createdAt, 100)
-}
-
-function isStoryboardShot(value: unknown): boolean {
-  return isRecord(value) &&
-    isBoundedString(value.id, 128) &&
-    typeof value.index === 'number' &&
-    Number.isInteger(value.index) &&
-    value.index >= 1 &&
-    value.index <= 12 &&
-    isStringAtMost(value.title, 200) &&
-    isStringAtMost(value.prompt, 10_000) &&
-    typeof value.durationSeconds === 'number' &&
-    Number.isInteger(value.durationSeconds) &&
-    value.durationSeconds >= 1 &&
-    value.durationSeconds <= 60
 }
 
 function isImageLayer(value: unknown, sourceWidth: unknown, sourceHeight: unknown): boolean {

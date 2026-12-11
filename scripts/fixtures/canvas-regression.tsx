@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createInitialCanvas, InfiniteCanvas, type CanvasImageModelOption } from '../../src/renderer/features/canvas/InfiniteCanvas'
 import '../../src/renderer/styles.css'
-import type { AnalyzeVideoRequest, CanvasDocument, GenerateImageRequest, GenerateVideoRequest } from '../../src/shared/contracts/desktop'
+import type { AnalyzeVideoRequest, CanvasDocument, GenerateChatReplyRequest, GenerateImageRequest, GenerateStoryboardRequest, GenerateVideoRequest } from '../../src/shared/contracts/desktop'
 import { sampleVideoFrames, droppedVideoUrls } from '../../src/renderer/features/canvas/video-frames'
+import { extractVideoAudio } from '../../src/renderer/features/canvas/video-audio'
 
 declare global {
   interface Window {
@@ -11,12 +12,24 @@ declare global {
     setRegressionDocument: (document: CanvasDocument) => void
     regressionFiles: File[]
     regressionImageRequests: GenerateImageRequest[]
+    regressionChatRequests: GenerateChatReplyRequest[]
+    regressionChatDelay: number
+    regressionChatActive: number
+    setRegressionVideoModelsEnabled: (enabled: boolean) => void
     createRegressionCanvas: typeof createInitialCanvas
     sampleRegressionVideo: typeof sampleVideoFrames
+    extractRegressionAudio: typeof extractVideoAudio
     regressionVideoRequests: AnalyzeVideoRequest[]
     regressionVideoGenerationRequests: GenerateVideoRequest[]
+    regressionVideoGenerationDelay: number
+    regressionVideoGenerationActive: number
+    regressionVideoGenerationSuccess: boolean
+    regressionStoryboardRequests: GenerateStoryboardRequest[]
+    regressionStoryboardDelay: number
+    regressionStoryboardFailure: boolean
     regressionNotifications: string[]
     regressionVideoFailure: boolean
+    regressionDialogueFailure: boolean
     regressionVideoImports: Array<{ fileCount: number; urls: ReadonlyArray<string> }>
     regressionVideoDelay: number
     regressionVideoImportDelay: number
@@ -47,14 +60,25 @@ const imageModels: ReadonlyArray<CanvasImageModelOption> = [
   { key: 'custom-openai:gpt-image-1', label: 'GPT Image 1', adapterId: 'openai' },
 ]
 window.regressionImageRequests = []
+window.regressionChatRequests = []
+window.regressionChatDelay = 0
+window.regressionChatActive = 0
 window.createRegressionCanvas = createInitialCanvas
 window.sampleRegressionVideo = sampleVideoFrames
+window.extractRegressionAudio = extractVideoAudio
 window.droppedRegressionVideoUrls = droppedVideoUrls
 window.regressionVideoRequests = []
 window.regressionVideoGenerationRequests = []
+window.regressionVideoGenerationDelay = 0
+window.regressionVideoGenerationActive = 0
+window.regressionVideoGenerationSuccess = false
+window.regressionStoryboardRequests = []
+window.regressionStoryboardDelay = 0
+window.regressionStoryboardFailure = false
 window.regressionNotifications = []
 window.regressionVideoImports = []
 window.regressionVideoFailure = false
+window.regressionDialogueFailure = false
 window.regressionVideoDelay = 0
 window.regressionVideoImportDelay = 0
 
@@ -88,18 +112,20 @@ const initial: CanvasDocument = {
 function Fixture() {
   const [value, setValue] = useState(initial)
   const [visible, setVisible] = useState(true)
+  const [videoModelsEnabled, setVideoModelsEnabled] = useState(true)
+  window.setRegressionVideoModelsEnabled = setVideoModelsEnabled
   window.regressionCanvasVisible = visible
   window.setRegressionCanvasVisible = setVisible
   window.regressionDocument = value
   window.setRegressionDocument = setValue
   return <div style={{ height: '100vh' }}>
     {visible && <InfiniteCanvas
-      document={value} onChange={setValue} audioModels={[]} chatModels={[{ key: 'test:vision', label: 'Vision', adapterId: 'openai' }]} imageModels={imageModels} videoModels={[
+      document={value} onChange={setValue} audioModels={[]} chatModels={[{ key: 'test:vision', label: 'Vision', adapterId: 'openai' }, { key: 'test:dialogue', label: 'Audio chat', adapterId: 'openai' }]} imageModels={imageModels} videoModels={videoModelsEnabled ? [
         { key: 'test-ark:doubao-seedance-2-5-260628', label: 'Seedance 2.5', adapterId: 'volcengine' },
         { key: 'test-ark:doubao-seedance-2-0-260128', label: 'Seedance 2.0', adapterId: 'volcengine' },
         { key: 'test-mini:MiniMax-H3', label: 'MiniMax H3', adapterId: 'minimax' },
         { key: 'test-mini:MiniMax-Hailuo-2.3', label: 'MiniMax Hailuo', adapterId: 'minimax' },
-      ]}
+      ] : []}
       defaultAudioModelKey="" defaultChatModelKey="test:vision" defaultImageModelKey={imageModels[0].key} defaultVideoModelKey="test-ark:doubao-seedance-2-0-260128"
       onAnalyzeImageLayers={noResult}
       onAnalyzeVideo={async (request) => {
@@ -107,7 +133,12 @@ function Fixture() {
         if (window.regressionVideoDelay) await new Promise((resolve) => setTimeout(resolve, window.regressionVideoDelay))
         return window.regressionVideoFailure
           ? { ok: false, error: 'Simulated vision failure' }
-          : { ok: true, value: { content: 'A cinematic video with continuous motion and changing composition.', modelKey: 'test:vision', modelName: 'Vision' } }
+          : { ok: true, value: {
+              content: 'A cinematic video with continuous motion and changing composition.', modelKey: 'test:vision', modelName: 'Vision', duration: request.duration,
+              ...(request.extractDialogue ? { dialogue: window.regressionDialogueFailure
+                ? { ok: false as const, error: 'Simulated transcription failure' }
+                : { ok: true as const, content: 'Welcome back. Let us begin.', modelKey: request.dialogueModelKey ?? request.modelKey ?? 'test:vision', modelName: 'Audio chat' } } : {}),
+            } }
       }}
       onImportVideos={async (files = [], urls = []) => {
         window.regressionVideoImports.push({ fileCount: files.length, urls })
@@ -117,14 +148,42 @@ function Fixture() {
           id: `video-${index}`, title: files[index]?.name || 'Reference video', videoFileName: `12345678-1234-4123-8123-${String(importNumber).padStart(12, '0')}.webm`,
         }))
       }}
-      onLoadVideo={async () => new Uint8Array(await (await fetch('/scripts/fixtures/video-reference.webm')).arrayBuffer())}
-      onGenerateAudio={noResult} onGenerateChatReply={noResult}
+      onLoadVideo={async () => new Uint8Array(await (await fetch('/scripts/fixtures/video-dialogue.webm')).arrayBuffer())}
+      onGenerateAudio={noResult} onGenerateChatReply={async (request) => {
+        window.regressionChatRequests.push(request)
+        window.regressionChatActive += 1
+        try {
+          if (window.regressionChatDelay) await new Promise((resolve) => setTimeout(resolve, window.regressionChatDelay))
+          return { ok: true, value: { content: 'A continuous short story', modelKey: 'test:vision', modelName: 'Vision' } }
+        } finally { window.regressionChatActive -= 1 }
+      }}
       onGenerateImage={async (request) => {
         window.regressionImageRequests.push(request)
         return noResult()
-      }} onGenerateStoryboard={noResult} onGenerateVideo={async (request) => {
+      }} onGenerateStoryboard={async (request) => {
+        window.regressionStoryboardRequests.push(request)
+        if (window.regressionStoryboardDelay) await new Promise((resolve) => setTimeout(resolve, window.regressionStoryboardDelay))
+        if (window.regressionStoryboardFailure) return noResult()
+        const original = request.regenerateShot?.shots.find((shot) => shot.id === request.regenerateShot?.shotId)
+        return { ok: true, value: {
+          modelKey: 'test:vision', modelName: 'Vision',
+          shots: original ? [{ ...original, prompt: `${original.prompt} Regenerated.` }] : Array.from({ length: request.shotCount }, (_, index) => ({
+            id: `fixture-shot-${index}`, index: index + 1, title: `Scene ${index + 1}`, prompt: `Scene ${index + 1} visual prompt`, durationSeconds: 5,
+          })),
+        } }
+      }} onGenerateVideo={async (request) => {
         window.regressionVideoGenerationRequests.push(request)
-        return noResult()
+        window.regressionVideoGenerationActive += 1
+        try {
+          if (window.regressionVideoGenerationDelay) await new Promise((resolve) => setTimeout(resolve, window.regressionVideoGenerationDelay))
+          if (window.regressionVideoGenerationSuccess) return { ok: true, value: { video: {
+            id: crypto.randomUUID(), title: 'Generated shot video', prompt: request.prompt, model: 'Regression video',
+            modelKey: request.modelKey ?? 'test-ark:doubao-seedance-2-0-260128', duration: request.duration,
+            resolution: request.resolution, ratio: request.ratio, createdAt: new Date().toISOString(),
+            videoFileName: `${crypto.randomUUID()}.webm`, referenceImageFileNames: request.referenceImageFileNames ?? [],
+          } } }
+          return noResult()
+        } finally { window.regressionVideoGenerationActive -= 1 }
       }}
       onOptimizePrompt={noResult} onImportImages={noImages} onImportDroppedImages={noImages}
       onImportPastedImages={async (files) => {

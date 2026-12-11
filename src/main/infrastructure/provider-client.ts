@@ -22,9 +22,26 @@ export class ProviderRequestError extends Error {
     readonly code: ProviderTestErrorCode,
     message: string,
     readonly latencyMs?: number,
+    readonly httpStatus?: number,
   ) {
     super(message)
     this.name = 'ProviderRequestError'
+  }
+}
+
+export async function discoverProviderModels(
+  adapterId: ProviderAdapterId,
+  baseUrl: string,
+  apiKey: string,
+): Promise<ProviderClientResult> {
+  if (adapterId === 'apimart') return testProvider(adapterId, baseUrl, apiKey)
+  try {
+    return await testOpenAiCompatibleProvider(baseUrl, apiKey, adapterId === 'openai-sub2api' ? 'sub2api' : 'openai', true)
+  } catch (error) {
+    if (adapterId === 'volcengine' && error instanceof ProviderRequestError && [404, 405].includes(error.httpStatus ?? 0)) {
+      throw new ProviderRequestError('REMOTE', `所配置的方舟模型列表地址返回 HTTP ${error.httpStatus}，请检查 Base URL 与模型列表接口；已有目录未修改`, error.latencyMs, error.httpStatus)
+    }
+    throw error
   }
 }
 
@@ -96,6 +113,7 @@ export async function testOpenAiCompatibleProvider(
   baseUrl: string,
   apiKey: string,
   profile: OpenAiCompatibleProfile = 'openai',
+  requireModelList = false,
 ): Promise<ProviderClientResult> {
   const startedAt = performance.now()
   const controller = new AbortController()
@@ -124,6 +142,7 @@ export async function testOpenAiCompatibleProvider(
           'AUTHENTICATION',
           remoteMessage || 'API Key 无效或没有访问权限',
           latencyMs,
+          response.status,
         )
       }
       if (!response.ok) {
@@ -134,13 +153,14 @@ export async function testOpenAiCompatibleProvider(
             ? `${remoteMessage}（HTTP ${response.status}）`
             : `服务商返回异常状态（HTTP ${response.status}）`,
           latencyMs,
+          response.status,
         )
       }
       if (payload === null) {
-        throw new ProviderRequestError('INVALID_RESPONSE', '服务商未返回有效的 JSON 数据', latencyMs)
+        throw new ProviderRequestError('INVALID_RESPONSE', requireModelList ? '服务商未返回有效的模型列表，未修改已有模型目录' : '服务商未返回有效的 JSON 数据', latencyMs)
       }
 
-      const availableModels = extractModelIds(payload).map((remoteModelId) => ({ remoteModelId }))
+      const availableModels = extractModelIds(payload, requireModelList, latencyMs).map((remoteModelId) => ({ remoteModelId }))
       return {
         latencyMs,
         availableModels,
@@ -222,24 +242,52 @@ function sanitizeRemoteMessage(value: string): string {
   return value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 300)
 }
 
-function extractModelIds(payload: unknown): ReadonlyArray<string> {
+function extractModelIds(payload: unknown, requireModelList: boolean, latencyMs: number): ReadonlyArray<string> {
   const candidates = Array.isArray(payload)
     ? payload
     : isRecord(payload) && Array.isArray(payload.data)
       ? payload.data
       : isRecord(payload) && Array.isArray(payload.models)
         ? payload.models
-        : []
+        : null
 
-  const ids = candidates.flatMap((item) => {
-    if (typeof item === 'string') return [item]
-    if (!isRecord(item)) return []
-    const id = typeof item.id === 'string' ? item.id : typeof item.name === 'string' ? item.name : null
-    return id ? [id] : []
-  })
-  return [...new Set(ids.filter((id) => id.length > 0 && id.length <= 200))].slice(0, MAX_MODEL_COUNT)
+  if (requireModelList) {
+    if (!candidates || (isRecord(payload) && (payload.error || payload.success === false || payload.status === 'error'))) {
+      throw new ProviderRequestError('INVALID_RESPONSE', '服务商未返回有效的模型列表，未修改已有模型目录', latencyMs)
+    }
+    if (hasIncompleteModelList(payload, candidates.length)) {
+      throw new ProviderRequestError('INVALID_RESPONSE', '服务商返回的是分页模型列表，请配置完整列表接口；未修改已有模型目录', latencyMs)
+    }
+  }
+
+  const ids = new Set<string>()
+  for (const item of candidates ?? []) {
+    const id = typeof item === 'string' ? item : isRecord(item)
+      ? typeof item.id === 'string' ? item.id : typeof item.name === 'string' ? item.name : null
+      : null
+    if (!id || !id.trim() || id.length > 200) {
+      if (requireModelList) throw new ProviderRequestError('INVALID_RESPONSE', '模型列表包含无效的模型标识，未修改已有模型目录', latencyMs)
+      continue
+    }
+    ids.add(id)
+    if (requireModelList && ids.size > MAX_MODEL_COUNT) {
+      throw new ProviderRequestError('INVALID_RESPONSE', `模型列表超过 ${MAX_MODEL_COUNT} 个，未修改已有模型目录`, latencyMs)
+    }
+  }
+  return [...ids].slice(0, MAX_MODEL_COUNT)
+}
+
+function hasIncompleteModelList(payload: unknown, count: number): boolean {
+  if (!isRecord(payload)) return false
+  // Never replace the catalog with one page or a locally truncated list.
+  return [payload, payload.pagination, payload.meta].filter(isRecord).some((page) =>
+    page.has_more === true || page.hasMore === true ||
+    ['next', 'next_cursor', 'nextCursor', 'next_page', 'nextPage'].some((key) => Boolean(page[key])) ||
+    (isRecord(page.links) && Boolean(page.links.next)) ||
+    ['total', 'total_count', 'totalCount'].some((key) => typeof page[key] === 'number' && page[key] > count),
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object')
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }

@@ -6,6 +6,9 @@ export const MAX_VIDEO_IMPORT_TOTAL_BYTES = 200 * 1024 * 1024
 export const MAX_VIDEO_FRAMES = 12
 export const MAX_VIDEO_FRAME_BYTES = 512 * 1024
 export const MAX_VIDEO_DURATION = 3600
+export const MAX_VIDEO_AUDIO_DURATION = 600
+export const VIDEO_AUDIO_SAMPLE_RATE = 16_000
+export const MAX_VIDEO_AUDIO_BYTES = 44 + MAX_VIDEO_AUDIO_DURATION * VIDEO_AUDIO_SAMPLE_RATE * 2
 
 export function isStoredVideoFileName(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(mp4|webm|mov)$/i.test(value)
@@ -15,6 +18,10 @@ export function isAnalyzeVideoRequest(value: unknown): value is AnalyzeVideoRequ
   if (!isRecord(value) || !isStoredVideoFileName(value.videoFileName) ||
       !isNumberInRange(value.duration, 0.01, MAX_VIDEO_DURATION) ||
       (value.modelKey !== undefined && !isText(value.modelKey, 400)) ||
+      (value.extractDialogue !== undefined && typeof value.extractDialogue !== 'boolean') ||
+      (value.dialogueModelKey !== undefined && (!value.extractDialogue || !isText(value.dialogueModelKey, 400))) ||
+      (value.audioError !== undefined && (!value.extractDialogue || value.audio !== undefined || !isText(value.audioError, 1000))) ||
+      (value.audio !== undefined && (!value.extractDialogue || !isVideoAnalysisAudio(value.audio, value.duration))) ||
       !Array.isArray(value.frames) || value.frames.length < 2 || value.frames.length > MAX_VIDEO_FRAMES) return false
   let previous = -1
   const duration = value.duration
@@ -26,6 +33,20 @@ export function isAnalyzeVideoRequest(value: unknown): value is AnalyzeVideoRequ
     previous = frame.timestamp
     return true
   })
+}
+
+export function isVideoAnalysisAudio(value: unknown, duration: number): value is Uint8Array {
+  if (!(value instanceof Uint8Array) || value.byteLength < 46 || value.byteLength > MAX_VIDEO_AUDIO_BYTES ||
+      value.byteLength % 2 !== 0 || duration > MAX_VIDEO_AUDIO_DURATION) return false
+  const header = new DataView(value.buffer, value.byteOffset, value.byteLength)
+  const tag = (offset: number, text: string) => [...text].every((character, index) => value[offset + index] === character.charCodeAt(0))
+  const samples = (value.byteLength - 44) / 2
+  return tag(0, 'RIFF') && tag(8, 'WAVE') && tag(12, 'fmt ') && tag(36, 'data') &&
+    header.getUint32(4, true) === value.byteLength - 8 && header.getUint32(16, true) === 16 &&
+    header.getUint16(20, true) === 1 && header.getUint16(22, true) === 1 &&
+    header.getUint32(24, true) === VIDEO_AUDIO_SAMPLE_RATE && header.getUint32(28, true) === VIDEO_AUDIO_SAMPLE_RATE * 2 &&
+    header.getUint16(32, true) === 2 && header.getUint16(34, true) === 16 &&
+    header.getUint32(40, true) === value.byteLength - 44 && Math.abs(samples / VIDEO_AUDIO_SAMPLE_RATE - duration) <= 0.5
 }
 
 export function isImportVideosRequest(value: unknown): value is ImportVideosRequest {
